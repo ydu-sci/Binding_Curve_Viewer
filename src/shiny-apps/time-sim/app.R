@@ -41,6 +41,11 @@
 #
 # Run:
 #   Rscript -e "shiny::runApp('app.R')"
+#
+# Changes in v2:
+#   1. Computed values are shown with three significant digits in e notation
+#      (1.00e+02); ratios with three significant digits (1.50).
+#   2. Collapsible "About this module" panel below the header.
 
 library(shiny)
 library(bslib)
@@ -290,28 +295,31 @@ DEFAULT_STATE <- compute_state(DEFAULTS$p0, DEFAULTS$koff, DEFAULTS$kon_M,
 
 # Section 3 — Formatting helpers and plot function
 
-#' Format a number with 6 significant digits (Kd values, parameters)
-fmt6 <- function(v) {
+#' Format a computed value (concentration, constant, time) with three
+#' significant digits in e notation, e.g. 1.00e+02
+fmt_e <- function(v) {
   if (length(v) != 1L || !is.finite(v)) return("\u2014")
-  formatC(v, format = "g", digits = 6)
+  formatC(v, format = "e", digits = 2)
 }
 
-#' Format a positive number with 3 significant digits, keeping trailing zeros
-#' (86.0 rather than 86)
-sig3 <- function(x) {
-  if (!is.finite(x)) return("\u2014")
-  if (x >= 100) return(formatC(round(x), format = "d", big.mark = ""))
-  formatC(x, format = "f", digits = max(0L, 2L - floor(log10(x))))
+#' Format a ratio with three significant digits in plain notation, keeping
+#' trailing zeros (1.50); e notation is used outside 0.001-1000
+fmt_r <- function(x, digits = 3) {
+  if (length(x) != 1L || !is.finite(x)) return("\u2014")
+  if (x == 0) return("0")
+  if (abs(x) >= 1000 || abs(x) < 1e-3) return(formatC(x, format = "e", digits = digits - 1L))
+  r <- signif(x, digits)
+  formatC(r, format = "f", digits = max(0L, digits - 1L - floor(log10(abs(r)))))
 }
 
-#' Format a duration given in seconds
+#' Format a duration given in seconds (unit chosen by size, value in e notation)
 fmt_time <- function(sec) {
   h <- sec / 3600
   if (!is.finite(h)) return("\u2014")
-  if (sec < 60) return(paste(sig3(sec), "s"))
-  if (h < 1) return(paste(sig3(h * 60), "min"))
-  if (h < 48) return(paste(sig3(h), "h"))
-  sprintf("%s h (%s d)", sig3(h), sig3(h / 24))
+  if (sec < 60) return(paste(fmt_e(sec), "s"))
+  if (h < 1) return(paste(fmt_e(h * 60), "min"))
+  if (h < 48) return(paste(fmt_e(h), "h"))
+  sprintf("%s h (%s d)", fmt_e(h), fmt_e(h / 24))
 }
 
 #' Build the three-curve saturation binding plot.
@@ -429,6 +437,9 @@ ui <- fluidPage(
       font-size:11px; color:#333; display:block;
       margin:1px 0 0 0; line-height:1.35; word-break:break-all;
     }
+    .about-panel { margin:0 0 14px 2px; font-size:13.5px; line-height:1.55; max-width:1150px; }
+    .about-panel summary { cursor:pointer; font-weight:650; color:#2b579a; }
+    .about-panel p { margin:6px 0 0 0; }
   "))),
 
   # Page header
@@ -437,13 +448,36 @@ ui <- fluidPage(
     tags$a(class = "home-link", href = "/binding-curve-viewer/", "[Back to Home]")
   ),
 
+  # About this module (collapsed by default)
+  tags$details(class = "about-panel",
+    tags$summary("About this module"),
+    HTML(paste0(
+      "<p><b>What it simulates.</b> A saturation experiment read after incubation times ",
+      "<i>t</i><sub>1</sub> and <i>t</i><sub>2</sub>, before equilibrium may have been reached. ",
+      "[PL] at each time is calculated with the exact second-order solution, without noise, and ",
+      "fitted with Formula 1 as if it were at equilibrium; the fitted value is the apparent ",
+      "<i>K</i><sub>d</sub>.</p>",
+      "<p><b>Inputs.</b> [P]<sub>total</sub>, <i>k</i><sub>off</sub> and <i>k</i><sub>on</sub> ",
+      "(<i>K</i><sub>d</sub> = <i>k</i><sub>off</sub>/<i>k</i><sub>on</sub>) and the two incubation ",
+      "times. For each time, 20 ligand concentrations are chosen to span 1&ndash;99% of ",
+      "[P]<sub>total</sub> bound at that time.</p>",
+      "<p><b>How to read the outputs.</b> A fitted <i>K</i><sub>d</sub> above the true ",
+      "<i>K</i><sub>d</sub> means that the experiment was read too early. The card also gives the ",
+      "incubation time after which every ligand concentration has reached 95% and 99% of its ",
+      "equilibrium [PL]; incubating at least this long avoids the bias.</p>",
+      "<p><b>Assumptions and applicability.</b> One-step 1:1 binding, association starting without ",
+      "complex, constant temperature, no noise.</p>",
+      "<p><b>When not to use.</b> For multi-step binding or slow conformational changes, for ",
+      "ligands lost by degradation or adsorption, or to fit your own data.</p>"))
+  ),
+
   fluidRow(
 
     # config column
     column(3,
       numericInput("p0_val",
         HTML("Total Fixed Component Conc. (<b>[P]<sub>total</sub></b>, nM)
-              <br><span class='param-note'>0.001 \u2013 50 000 nM</span>"),
+              <br><span class='param-note'>1e-3 \u2013 5e4 nM</span>"),
         value = DEFAULTS$p0, min = P0_MIN, max = P0_MAX, step = 0.001),
 
       numericInput("koff_val",
@@ -465,12 +499,12 @@ ui <- fluidPage(
 
       numericInput("t1_val",
         HTML("Incubation Time <b>t<sub>1</sub></b> (hours)
-              <br><span class='param-note'>0.001 \u2013 100 000 h</span>"),
+              <br><span class='param-note'>1e-3 \u2013 1e5 h</span>"),
         value = DEFAULTS$t1_h, min = T_MIN, max = T_MAX, step = 0.5),
 
       numericInput("t2_val",
         HTML("Incubation Time <b>t<sub>2</sub></b> (hours)
-              <br><span class='param-note'>0.001 \u2013 100 000 h</span>"),
+              <br><span class='param-note'>1e-3 \u2013 1e5 h</span>"),
         value = DEFAULTS$t2_h, min = T_MIN, max = T_MAX, step = 1),
 
       tags$div(style = "margin-top:14px;",
@@ -513,15 +547,15 @@ check_inputs <- function(p0, koff, kon_M, t1_h, t2_h) {
   in_rng <- function(v, lo, hi) is_num(v) && v >= lo && v <= hi
   msgs <- character(0)
   if (!in_rng(p0, P0_MIN, P0_MAX))
-    msgs <- c(msgs, "[P]<sub>total</sub> must be between 0.001 and 50 000 nM.")
+    msgs <- c(msgs, "[P]<sub>total</sub> must be between 1e-3 and 5e4 nM.")
   if (!in_rng(koff, KOFF_MIN, KOFF_MAX))
     msgs <- c(msgs, "<i>k</i><sub>off</sub> must be between 1e-6 and 1 s<sup>-1</sup>.")
   if (!in_rng(kon_M, KON_MIN, KON_MAX))
     msgs <- c(msgs, "<i>k</i><sub>on</sub> must be between 1e3 and 1e8 M<sup>-1</sup>s<sup>-1</sup>.")
   if (!in_rng(t1_h, T_MIN, T_MAX))
-    msgs <- c(msgs, "Incubation time t<sub>1</sub> must be between 0.001 and 100 000 h.")
+    msgs <- c(msgs, "Incubation time t<sub>1</sub> must be between 1e-3 and 1e5 h.")
   if (!in_rng(t2_h, T_MIN, T_MAX))
-    msgs <- c(msgs, "Incubation time t<sub>2</sub> must be between 0.001 and 100 000 h.")
+    msgs <- c(msgs, "Incubation time t<sub>2</sub> must be between 1e-3 and 1e5 h.")
   if (length(msgs)) paste(msgs, collapse = "<br>") else NULL
 }
 
@@ -545,10 +579,10 @@ server <- function(input, output, session) {
     ratio_txt <- ""
     if (is.numeric(input$p0_val) && is.finite(input$p0_val) && kd_live > 0)
       ratio_txt <- sprintf("<br>[P]<sub>total</sub> / <i>K</i><sub>d</sub> = %s",
-                           formatC(input$p0_val / kd_live, format = "g", digits = 4))
+                           fmt_r(input$p0_val / kd_live))
     div(class = "live-kd",
         HTML(sprintf("Current input: <i>K</i><sub>d</sub> = %s nM%s",
-                     formatC(kd_live, format = "g", digits = 6), ratio_txt)))
+                     fmt_e(kd_live), ratio_txt)))
   })
 
   # ── Status message ───────────────────────────────────────────────────────
@@ -571,7 +605,7 @@ server <- function(input, output, session) {
     # Compact rendering of one concentration series
     conc_str <- function(v) {
       if (all(is.na(v))) return("\u2014")
-      paste(formatC(sort(v), format = "g", digits = 4), collapse = ", ")
+      paste(vapply(sort(v), fmt_e, character(1)), collapse = ", ")
     }
 
     # One fitted-Kd paragraph, with the fit outcome
@@ -579,13 +613,13 @@ server <- function(input, output, session) {
       kd_hat <- fit[["kd"]]
       head <- paste0("<p><b>Fitted <i>K</i><sub>d</sub> (", lab, " = ", t_h,
                      " h)</b> = <b>",
-                     if (status == "failed") "\u2014" else fmt6(kd_hat), "</b> nM<br>")
+                     if (status == "failed") "\u2014" else fmt_e(kd_hat), "</b> nM<br>")
       note <- switch(status,
-        ok = paste0("<span class='param-note'>", sprintf("%.2f", kd_hat / st$kd),
+        ok = paste0("<span class='param-note'>", fmt_r(kd_hat / st$kd),
                     "\u00d7 the true <i>K</i><sub>d</sub></span>"),
         boundary = paste0("<span class='res-warn'>Fit reached the lower limit ",
                           "<i>K</i><sub>d</sub> = 0 nM; not a usable estimate.</span>"),
-        nonconv = paste0("<span class='param-note'>", sprintf("%.2f", kd_hat / st$kd),
+        nonconv = paste0("<span class='param-note'>", fmt_r(kd_hat / st$kd),
                          "\u00d7 the true <i>K</i><sub>d</sub></span><br>",
                          "<span class='res-warn'>Fit did not converge ",
                          "(iteration limit reached); value not reliable.</span>"),
@@ -602,7 +636,7 @@ server <- function(input, output, session) {
       # True kinetic Kd
       "<p><b>True <i>K</i><sub>d</sub></b> ",
       "(<i>k</i><sub>off</sub> / <i>k</i><sub>on</sub>) = <b>",
-      fmt6(st$kd), "</b> nM</p>",
+      fmt_e(st$kd), "</b> nM</p>",
 
       "<hr style='margin:8px 0;'>",
 
@@ -623,11 +657,11 @@ server <- function(input, output, session) {
       "<p><span style='font-weight:bold; font-size:12px;'>",
       "Parameters used:</span><br>",
       "<span class='param-note'>",
-      "[P]<sub>total</sub> = ", fmt6(st$p0), " nM &nbsp;|&nbsp; ",
-      "<i>k</i><sub>off</sub> = ", fmt6(st$koff), " s<sup>-1</sup><br>",
-      "<i>k</i><sub>on</sub> = ", fmt6(st$kon_M), " M<sup>-1</sup>s<sup>-1</sup>",
+      "[P]<sub>total</sub> = ", fmt_e(st$p0), " nM &nbsp;|&nbsp; ",
+      "<i>k</i><sub>off</sub> = ", fmt_e(st$koff), " s<sup>-1</sup><br>",
+      "<i>k</i><sub>on</sub> = ", fmt_e(st$kon_M), " M<sup>-1</sup>s<sup>-1</sup>",
       " &nbsp;|&nbsp; [P]<sub>total</sub> / <i>K</i><sub>d</sub> = ",
-      formatC(st$p0 / st$kd, format = "g", digits = 4),
+      fmt_r(st$p0 / st$kd),
       "</span></p>",
 
       "<hr style='margin:8px 0;'>",
@@ -677,7 +711,7 @@ server <- function(input, output, session) {
           "cannot be estimated from a saturation experiment. Please lower ",
           "[P]<sub>total</sub>, or change <i>k</i><sub>off</sub> / <i>k</i><sub>on</sub> ",
           "to raise <i>K</i><sub>d</sub>."),
-          formatC(ratio_pk, format = "g", digits = 4), RATIO_MAX)),
+          fmt_r(ratio_pk), RATIO_MAX)),
         footer = modalButton("OK"),
         easyClose = TRUE
       ))
@@ -690,7 +724,7 @@ server <- function(input, output, session) {
         "[P]<sub>total</sub> / <i>K</i><sub>d</sub> = %s (&gt; %d): titration regime. ",
         "The fitted <i>K</i><sub>d</sub> is poorly determined; consider lowering ",
         "[P]<sub>total</sub> below <i>K</i><sub>d</sub>."),
-        formatC(ratio_pk, format = "g", digits = 4), RATIO_WARN)
+        fmt_r(ratio_pk), RATIO_WARN)
       showNotification(HTML(ratio_note), type = "warning", duration = 12)
     }
 

@@ -75,15 +75,22 @@ The three Monte Carlo applications share the following features:
 - Classification of every fit (normal, at the lower bound, not
   converged, error); fits that did not converge or failed are excluded
   from the statistics.
-- Summary statistics (mean, SD, median and 2.5–97.5% range) on the linear
-  and log10 scales, shown as histograms or as normal Q–Q plots with
-  pointwise 95% bands.
+- Summary statistics as the geometric mean ×/÷ geometric SD and the
+  median with the 2.5–97.5% range, and distributions on the linear and
+  log10 scales, shown as histograms or as normal Q–Q plots with pointwise
+  95% bands.
 - Normality tests by a parametric bootstrap Kolmogorov–Smirnov test
   (:math:`B` = 200), which replaces the standard KS p-value; the
   KSgeneral package is no longer required.
 - Warnings for designs outside the validity of the approximations, such as
   the titration regime or ligand concentrations below
   :math:`10[\mathrm{P}]_0` in the kinetic simulation.
+
+Each R Shiny application and each visualization page opens with a
+collapsible *About this module* or *About this page* panel that describes
+what it simulates, its inputs, how to read the outputs, its assumptions and
+when not to use it (see :doc:`simulations`). Calculated concentrations
+and constants are shown with three significant digits.
 
 Simulation of errors in the concentrations themselves (pipetting errors in
 :math:`[\mathrm{P}]_\mathrm{total}`, :math:`[\mathrm{L}]_\mathrm{total}`

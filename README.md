@@ -30,14 +30,21 @@ IC<sub>50</sub> in closed form.
 
 | Application | Description |
 | --- | --- |
-| `kd-sim` | Monte Carlo simulation of saturation binding; K<sub>d</sub> fitted with the exact quadratic equation and with the hyperbola |
-| `kin-sim` | Monte Carlo simulation of association and dissociation; k<sub>on</sub> fitted with the exact second-order and the pseudo-first-order equations |
-| `comp-sim` | Monte Carlo simulation of competitive binding; apparent IC<sub>50</sub>, K<sub>i</sub> by the Cheng–Prusoff and Wang's group equations, and K<sub>i</sub> fitted directly with Wang's exact equation |
+| `kd-sim` | Monte Carlo simulation of saturation binding; K<sub>d</sub> fitted with Formula 1 (exact quadratic) and Formula 2 (hyperbola) |
+| `kin-sim` | Monte Carlo simulation of association and dissociation; k<sub>on</sub> fitted with the exact second-order and the pseudo-first-order models |
+| `comp-sim` | Monte Carlo simulation of competitive binding; apparent IC<sub>50</sub> from a four-parameter logistic, K<sub>i</sub> by the Cheng–Prusoff and Wang's group equations, and K<sub>i</sub> fitted directly with the Wang equation |
 | `time-sim` | Apparent K<sub>d</sub> of a saturation experiment read before equilibrium, and the incubation time needed |
 
-The three Monte Carlo applications report the distributions of the fitted
-parameters (histograms or normal Q–Q plots), fit-outcome counts and parametric
-bootstrap Kolmogorov–Smirnov tests. Runs are reproducible from the random seed.
+The three Monte Carlo applications summarise each fitted parameter as the
+geometric mean ×/÷ geometric SD (from fits off the lower bound) and the median
+with the 2.5–97.5% range, and show its distribution (histogram or normal Q–Q
+plot), the fit-outcome counts and parametric bootstrap Kolmogorov–Smirnov tests
+(*D* and *p*). Runs are reproducible from the random seed.
+
+Each application and each visualization page opens with a collapsible
+"About this module" or "About this page" panel: what it simulates, the inputs,
+how to read the outputs, the assumptions and when not to use it. The
+assumptions are summarised under [Applicability](#applicability).
 
 ## Installation
 
@@ -78,6 +85,10 @@ Sys.setenv(BINDING_APP_LOCAL = "true")
 shiny::runApp("src/shiny-apps/kd-sim")
 ```
 
+The normality tests use *B* = 200 bootstrap replicates, so the smallest
+possible *p* is 1/201 ≈ 0.005. For a larger *B* in local runs (for example
+1999), change the constant `KS_B` at the top of `app.R`.
+
 Documentation:
 
 ```bash
@@ -86,12 +97,90 @@ pip install -r requirements.txt
 make html
 ```
 
+## Applicability
+
+All tools describe reversible 1:1 binding at one site, without cooperativity or
+nonspecific binding, with fully active protein and exactly known concentrations.
+They compute theoretical curves or simulate experiments; they do not fit your
+own data.
+
+**Determination of K<sub>d</sub> (`kd-sim`).** Assumes equilibrium and additive,
+normally distributed readout noise with constant SD. A
+[P]<sub>total</sub>/K<sub>d</sub> ratio above 10 gives a titration-regime
+warning; above 1000 the run stops. Not for reads taken before equilibrium (use
+`time-sim`) or for multi-site binding.
+
+**Kinetics of association and dissociation (`kin-sim`).** Assumes one-step
+binding; association starts without complex, and dissociation starts from the
+equilibrium complex without rebinding; additive normal noise. The exact
+second-order model describes experiments in which both partners are depleted in
+solution (for example radioligand binding); the pseudo-first-order model
+describes experiments in which the ligand concentration stays constant (for
+example the analyte flowing in surface plasmon resonance). Not for multi-step
+binding (for example induced fit) or for surface measurements limited by mass
+transport or surface heterogeneity.
+
+**Competitive binding (`comp-sim`).** Assumes strictly competitive binding at
+equilibrium, a known tracer K<sub>d</sub> and additive normal noise. The
+Cheng–Prusoff equation holds only when neither tracer nor inhibitor is
+depleted. A [P]<sub>0</sub>/K<sub>i</sub> ratio above 10 gives a tight-binding
+warning; above 1000 the run stops. Not for enzyme-activity assays, where the
+relation between IC<sub>50</sub> and K<sub>i</sub> depends on the inhibition
+mechanism, the substrate concentration and K<sub>m</sub>, or for allosteric,
+covalent or non-equilibrium inhibition.
+
+**Time dependency of K<sub>d</sub> (`time-sim`).** Assumes one-step binding,
+association starting without complex and constant temperature; no noise is
+added. Not for multi-step binding or slow conformational changes, or for
+ligands lost by degradation or adsorption.
+
+**Visualization pages.** The kinetic pages assume one-step binding at constant
+temperature. The competitive kinetics pages solve the rate equations
+numerically with fixed time steps; the dissociation page assumes that the
+protein–ligand mixture is at equilibrium before mixing, that mixing is
+instantaneous and that volumes add. The screening page assumes equilibrium and
+a signal proportional to [PL]. Not for enzyme-activity assays or screens, for
+allosteric, covalent or irreversible inhibitors, or for multi-step binding.
+
+## Reproducing the analyses of the version 2.0 article
+
+`src/scripts/bcv2_softwarex_analyses.R` reproduces the analyses of Section 3
+and of the Supplementary Material of the article describing version 2.0. It
+sources the functions of the four applications unchanged (the user interface is
+skipped), so with the default settings it gives the same results as the
+applications. From the repository folder, in R ≥ 4.3 with ggplot2 and
+minpack.lm:
+
+```bash
+# all parts, about 30 min on one CPU core
+Rscript src/scripts/bcv2_softwarex_analyses.R . out
+# selected parts: base, grid, start, noise, boot, valid, time, figs
+Rscript src/scripts/bcv2_softwarex_analyses.R . out base,valid
+```
+
+`figs` reads the output of `grid`, `valid` and `time`, so run those first. Use
+a UTF-8 locale (for example `LC_ALL=C.UTF-8`) so that the en dashes in the
+figure labels are drawn correctly.
+
+Numerical accuracy test (Supplementary Text S1; under one minute):
+
+```bash
+Rscript src/scripts/numerical_accuracy_values.R . accuracy_out
+pip install mpmath
+python src/scripts/numerical_accuracy_reference.py accuracy_out
+```
+
+The R script evaluates the double-precision routines of the applications; the
+Python script recomputes every value with 60-digit arithmetic and reports the
+relative errors.
+
 ## Repository structure
 
 ```text
 src/binding_curve_viewer_v2.py   visualization tools (Python/Bokeh)
 src/shiny-apps/                  interactive simulation tools (R Shiny)
-src/scripts/                     scripts for the figures of the 2024 article
+src/scripts/                     scripts for the figures of the 2024 article and
+                                 for the analyses of the version 2.0 article
 docs/                            Sphinx documentation
 ```
 

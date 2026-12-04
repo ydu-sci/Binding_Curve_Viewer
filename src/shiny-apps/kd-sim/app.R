@@ -1,5 +1,5 @@
 #
-# Determination of Dissociation Constant (Kd) — v5
+# Determination of Dissociation Constant (Kd) — v6
 #
 # Requirements:
 #   install.packages(c("shiny", "bslib", "ggplot2", "minpack.lm"))
@@ -41,6 +41,17 @@
 #      Q-Q plots with a pointwise 95% band. Both are drawn square (height follows
 #      the column width); the Q-Q plotting panel has a 1:1 aspect ratio.
 #
+# Changes in v6 (relative to v5):
+#   1. Results report the geometric mean x/÷ geometric SD (from the log10 Kd of
+#      fits that ended normally) instead of the arithmetic mean ± SD, followed by
+#      the median and 2.5-97.5% range of all converged fits.
+#   2. Computed values are shown with three significant digits in e notation
+#      (1.00e+02); ratios with three significant digits (1.50); geometric SDs
+#      with two decimals; the KS distance D with two significant digits.
+#   3. A p value at its minimum is shown as "p = 0.005 (minimum for B = 200)".
+#   4. Model names follow the article: Formula 1 (exact), Formula 2 (hyperbola).
+#   5. Collapsible "About this module" panel below the header.
+#
 
 library(shiny)
 library(bslib)
@@ -59,7 +70,7 @@ TOP_MIN      <- 0.001     # nM, allowed range for the top ligand concentration
 TOP_MAX      <- 1e7       # nM
 RATIO_WARN   <- 10        # [P]total/Kd above this: warning (titration regime)
 RATIO_MAX    <- 1000      # [P]total/Kd above this: run is refused
-KS_B         <- 200L      # bootstrap replicates for the KS test
+KS_B         <- 200L      # bootstrap replicates for the KS test; a larger B (e.g. 1999L) can be set for local runs
 BOUNDARY_TOL <- 1e-6      # fitted Kd <= BOUNDARY_TOL * input Kd counts as the Kd = 0 bound
 
 # Section 1 — Mathematical helper functions -------------------------------
@@ -109,7 +120,7 @@ formula1 <- function(Lt, Kd, Pt) {
 #' Approximate binding formula — Formula 2 ([L]free ≈ [L]total)
 formula2 <- function(Lt, Kd, Pt) (Pt * Lt) / (Kd + Lt)
 
-#' Levenberg-Marquardt fit via nlsLM() — Formula 1 (Exact)
+#' Levenberg-Marquardt fit via nlsLM() — Formula 1 (exact)
 #' Returns c(Kd, Pt, conv): conv = 1 converged, 0 not converged, NA failed.
 fit_f1 <- function(lt_data, pl_obs, init_kd, init_pt, paraRatio = 0.5) {
   df <- data.frame(lt = lt_data, pl = pl_obs)
@@ -197,19 +208,67 @@ ks_boot_test <- function(x, null_cache, B = KS_B) {
 
 # Section 2 — Formatting helpers ------------------------------------------
 
-#' Format a number to `digits` significant digits
+#' Format a percentage or count-like number to `digits` significant digits
 fmt <- function(x, digits = 4) {
   if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
   sci <- abs(x) >= 1e6 || (x != 0 && abs(x) < 1e-3)
   format(signif(x, digits), scientific = sci, trim = TRUE)
 }
 
-#' Format a bootstrap p-value as an HTML fragment "<i>p</i> = x"; the smallest
-#' attainable value 1/(B+1) is shown as "<i>p</i> < 0.005" (for B = 200)
+#' Format a computed value (concentration, constant, time) with three
+#' significant digits in e notation, e.g. 1.00e+02
+fmt_e <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  formatC(x, format = "e", digits = 2)
+}
+
+#' Format a ratio or another dimensionless number with `digits` significant
+#' digits in plain notation, keeping trailing zeros (1.50); e notation is used
+#' outside 0.001-1000
+fmt_r <- function(x, digits = 3) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  if (x == 0) return("0")
+  if (abs(x) >= 1000 || abs(x) < 1e-3) return(formatC(x, format = "e", digits = digits - 1L))
+  r <- signif(x, digits)
+  formatC(r, format = "f", digits = max(0L, digits - 1L - floor(log10(abs(r)))))
+}
+
+#' Format a geometric SD (a factor >= 1) with two decimals, e.g. 1.05
+fmt_gsd <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  sprintf("%.2f", x)
+}
+
+#' Format a bootstrap p-value as an HTML fragment "<i>p</i> = x". The smallest
+#' attainable value 1/(B+1) is shown as "<i>p</i> = 0.005 (minimum for B = 200)".
 fmt_p <- function(p, B = KS_B) {
   if (length(p) != 1L || is.na(p)) return("<i>p</i> = NA")
-  if (p <= 1 / (B + 1) + 1e-12) return(sprintf("<i>p</i> &lt; %.3f", 1 / (B + 1)))
+  p_min <- 1 / (B + 1)
+  if (p <= p_min + 1e-12)
+    return(sprintf("<i>p</i> = %s (minimum for <i>B</i> = %d)",
+                   formatC(signif(p_min, 1), format = "fg", digits = 1), B))
   paste0("<i>p</i> = ", formatC(p, format = "f", digits = 3))
+}
+
+#' Summary of one estimate for the results panels:
+#'   geometric mean x/÷ geometric SD, from the log10 estimates (> 0) of fits whose
+#'   status is in `use_log`;
+#'   median and 2.5-97.5% range of all usable estimates (status in `use_lin`).
+summary_html <- function(label_html, unit_html, vec, status, use_lin, use_log = "ok") {
+  ok_lin <- status %in% use_lin & is.finite(vec)
+  ok_log <- status %in% use_log & is.finite(vec) & vec > 0
+  v_lin  <- vec[ok_lin]
+  v_log  <- log10(vec[ok_log])
+  gm_txt <- if (length(v_log) >= 2L) {
+    sprintf("geometric mean &times;/&divide; geometric SD = %s &times;/&divide; %s (<i>n</i> = %d)",
+            fmt_e(10^mean(v_log)), fmt_gsd(10^sd(v_log)), length(v_log))
+  } else "geometric mean: too few estimates &gt; 0"
+  med_txt <- if (length(v_lin) >= 2L) {
+    q <- quantile(v_lin, c(0.025, 0.5, 0.975), names = FALSE)
+    sprintf("median = %s (2.5&ndash;97.5%%: %s&ndash;%s; <i>n</i> = %d)",
+            fmt_e(q[2]), fmt_e(q[1]), fmt_e(q[3]), length(v_lin))
+  } else "median: too few usable estimates"
+  paste0(label_html, " (", unit_html, "): ", gm_txt, "; ", med_txt, "<br>")
 }
 
 # Section 3 — Plot functions ----------------------------------------------
@@ -347,12 +406,57 @@ ui <- fluidPage(
     .dist-bar .hist-label { margin:0 0 0 2px; }
     .dist-bar .form-group, .dist-bar .shiny-input-container { margin-bottom:0; }
     .dist-note { font-size:12.5px; color:#555; margin:2px 0 0 2px; }
+    .about-panel { margin:0 0 14px 2px; font-size:13.5px; line-height:1.55; max-width:1150px; }
+    .about-panel summary { cursor:pointer; font-weight:650; color:#2b579a; }
+    .about-panel p { margin:6px 0 0 0; }
   "))),
 
   # p1_header
   div(class = "p1-header",
     h1(HTML("Determination of Dissociation Constant (<i>K</i><sub>d</sub>)")),
     tags$a(class = "home-link", href = "/binding-curve-viewer/", "[Back to Home]")
+  ),
+
+  # About this module (collapsed by default)
+  tags$details(class = "about-panel",
+    tags$summary("About this module"),
+    HTML(paste0(
+      "<p><b>What it simulates.</b> Repeated saturation-binding experiments. In each simulated ",
+      "experiment, [PL] is calculated exactly at every ligand concentration and random readout ",
+      "noise is added. The data are then fitted twice: with Formula 1, the exact quadratic model, ",
+      "which accounts for ligand depletion, and with Formula 2, the hyperbola, which assumes that ",
+      "free ligand equals total ligand. Both fits estimate <i>K</i><sub>d</sub> and ",
+      "[P]<sub>total</sub>.</p>",
+      "<p><b>Inputs.</b> The true <i>K</i><sub>d</sub> and [P]<sub>total</sub> used to generate the ",
+      "data; the number of ligand concentrations and replicates; the noise SD as a fraction of ",
+      "[P]<sub>total</sub>; the ligand series (log-spaced default or serial dilution); the number ",
+      "of simulated experiments and the random seed. Results refer to the inputs at the last Start ",
+      "Simulation.</p>",
+      "<p><b>How to read the outputs.</b> The geometric mean of the fitted <i>K</i><sub>d</sub>, ",
+      "compared with the true <i>K</i><sub>d</sub>, shows the bias of each model; the geometric SD ",
+      "shows the spread from experiment to experiment (&times;/&divide; 1.05 is about &plusmn;5%). ",
+      "The geometric mean and geometric SD exclude fits that ended at <i>K</i><sub>d</sub> = 0; the ",
+      "median and the 2.5&ndash;97.5% range include them. A large fraction of fits at ",
+      "<i>K</i><sub>d</sub> = 0 means that the design cannot determine <i>K</i><sub>d</sub> and ",
+      "[P]<sub>total</sub> should be lowered. The normality test reports <i>D</i>, the largest ",
+      "distance between the estimates and a fitted normal distribution, on the linear and ",
+      "log<sub>10</sub> scales; with many simulated experiments even trivial departures give small ",
+      "<i>p</i> values, so read <i>D</i> as an effect size. The Binding Parameters card gives the ",
+      "apparent <i>K</i><sub>d</sub> (<i>K</i><sub>d</sub> + [P]<sub>total</sub>/2), close to what ",
+      "Formula 2 returns, and the fraction bound at each ligand concentration.</p>",
+      "<p><b>Assumptions and applicability.</b> One site (1:1), equilibrium, no cooperativity or ",
+      "nonspecific binding, fully active protein, exactly known concentrations, and additive normal ",
+      "readout noise with constant SD. [P]<sub>total</sub>/<i>K</i><sub>d</sub> above 10 triggers a ",
+      "titration warning; above 1000 the run stops.</p>",
+      "<p><b>When not to use.</b> To fit your own data (the module simulates experiments only), for ",
+      "reads taken before equilibrium (use Time Dependency of <i>K</i><sub>d</sub>), or for ",
+      "multi-site binding.</p>",
+      "<p><b>Running locally.</b> The public server allows up to 1000 simulated experiments. ",
+      "Download the app from <a href='https://github.com/ydu-sci/Binding_Curve_Viewer' ",
+      "target='_blank'>github.com/ydu-sci/Binding_Curve_Viewer</a> and run it with ",
+      "<code>BINDING_APP_LOCAL=true</code> to allow up to 100,000. The normality test uses <i>B</i> ",
+      "= 200 bootstrap replicates; a larger <i>B</i> (for example 1999) can be set by changing the ",
+      "constant <code>KS_B</code> at the top of app.R.</p>"))
   ),
 
   # Main row: config_col | tab_conc + nav | data_table card
@@ -364,11 +468,11 @@ ui <- fluidPage(
     column(3,
       numericInput("kd_val",
         HTML("Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b>, nM)
-              <br><small style='color:#666;font-weight:400'>0.001 – 50 000 nM</small>"),
+              <br><small style='color:#666;font-weight:400'>1e-3 – 5e4 nM</small>"),
         value = 100, min = KD_PT_MIN, max = KD_PT_MAX, step = 1),
       numericInput("pt_val",
         HTML("Total Fixed Component Conc. (<b>[P]<sub>total</sub></b>, nM)
-              <br><small style='color:#666;font-weight:400'>0.001 – 50 000 nM;
+              <br><small style='color:#666;font-weight:400'>1e-3 – 5e4 nM;
               [P]<sub>total</sub>/<i>K</i><sub>d</sub> &le; 1000</small>"),
         value = 100, min = KD_PT_MIN, max = KD_PT_MAX, step = 1)
     ),
@@ -487,7 +591,7 @@ ui <- fluidPage(
   div(class = "dist-bar",
     div(class = "hist-label", HTML(
       "Fitted <span style='text-transform:none'><i>K</i><sub>d</sub></span> Distributions &mdash;
-       Formula 1 (Exact) and Formula 2 (Approx)")),
+       Formula 1 (exact) and Formula 2 (hyperbola)")),
     radioButtons("dist_plot", NULL, inline = TRUE,
       choices  = c("Histogram" = "hist", "Normal Q-Q plot" = "qq"),
       selected = "hist")
@@ -576,23 +680,23 @@ server <- function(input, output, session) {
       "<tr>",
         "<td>Apparent <b><i>K</i><sub>d</sub></b></td>",
         "<td style='padding:2px 6px;'>=</td>",
-        "<td><b>", formatC(d$app_kd, format = "f", digits = 5), " nM</b></td>",
+        "<td><b>", fmt_e(d$app_kd), " nM</b></td>",
       "</tr><tr>",
         "<td><b><i>K</i><sub>d</sub></b></td>",
         "<td style='padding:2px 6px;'>=</td>",
-        "<td>", formatC(d$kd[1L], format = "f", digits = 5), " nM</td>",
+        "<td>", fmt_e(d$kd[1L]), " nM</td>",
       "</tr><tr>",
         "<td>App. <i>K</i><sub>d</sub> / <i>K</i><sub>d</sub></td>",
         "<td style='padding:2px 6px;'>=</td>",
-        "<td>", formatC(d$app_kd / d$kd[1L], format = "f", digits = 2), "</td>",
+        "<td>", fmt_r(d$app_kd / d$kd[1L]), "</td>",
       "</tr>",
       "<tr><td colspan='3'><hr style='margin:8px 0;'></td></tr>",
       "<tr><td colspan='3'>",
-        "<b>[L]<sub>free</sub></b> = ", formatC(d$lf_95, format = "f", digits = 5), " nM",
+        "<b>[L]<sub>free</sub></b> = ", fmt_e(d$lf_95), " nM",
         "<br><small style='color:#555'>when 95% protein is bound</small>",
       "</td></tr>",
       "<tr><td colspan='3'>",
-        "<b>[L]<sub>total</sub></b> = ", formatC(d$lt_95, format = "f", digits = 5), " nM",
+        "<b>[L]<sub>total</sub></b> = ", fmt_e(d$lt_95), " nM",
         "<br><small style='color:#555'>when 95% protein is bound</small>",
       "</td></tr>",
       "</table>"
@@ -605,7 +709,7 @@ server <- function(input, output, session) {
       informative <- occ >= 0.05 & occ <= 0.95
       rows <- paste0(
         "<tr", ifelse(informative, " style='font-weight:700;'", ""), ">",
-        "<td>", vapply(lt, fmt, character(1)), "</td>",
+        "<td>", vapply(lt, fmt_e, character(1)), "</td>",
         "<td>", sprintf("%.1f%%", 100 * occ), "</td></tr>",
         collapse = "")
       paste0(
@@ -633,10 +737,10 @@ server <- function(input, output, session) {
     lt99 <- 99 * kd + 0.99 * pt
     series_txt <- if (ok(top) && ok(f))
       sprintf(" Series: %s &rarr; %s nM (%d points, %s-fold steps).",
-              fmt(top / f^(n - 1L)), fmt(top), n, fmt(f, 3)) else ""
+              fmt_e(top / f^(n - 1L)), fmt_e(top), n, fmt_r(f)) else ""
     tags$p(style = "font-size:12.5px; color:#555; margin:0 0 4px 0;",
       HTML(sprintf("For the current inputs, [L]<sub>total</sub> at 99%% bound = %s nM.%s",
-                   fmt(lt99), series_txt)))
+                   fmt_e(lt99), series_txt)))
   })
 
   # Navigation display
@@ -672,28 +776,21 @@ server <- function(input, output, session) {
     if (is.null(r) || is.na(r$D))
       return(paste0(label, ": not available",
                     if (!is.null(r$msg)) paste0(" (", r$msg, ")") else ""))
-    paste0(label, ": <i>D</i> = ", fmt(r$D, 3), ", ", fmt_p(r$p),
+    paste0(label, ": <i>D</i> = ", fmt_r(r$D, 2), ", ", fmt_p(r$p),
            " (<i>n</i> = ", r$n, ")")
   }
 
   make_results_html <- function(label, kd_vec, status, ks_lin, ks_log) {
     n_all <- length(status)
     cnt <- table(factor(status, levels = c("ok", "boundary", "nonconv", "failed")))
-    kd_used <- kd_vec[status %in% c("ok", "boundary")]
-    stats_html <- if (length(kd_used) >= 2L) {
-      q <- quantile(kd_used, c(0.025, 0.5, 0.975), names = FALSE)
-      paste0(
-        "Fitted <i>K</i><sub>d</sub> (nM), <i>n</i> = ", length(kd_used), ": ",
-        "mean &plusmn; SD = ", fmt(mean(kd_used)), " &plusmn; ", fmt(sd(kd_used)),
-        "; median = ", fmt(q[2]),
-        " (2.5&ndash;97.5%: ", fmt(q[1]), "&ndash;", fmt(q[3]), ")<br>")
-    } else "Fitted <i>K</i><sub>d</sub>: too few usable fits<br>"
+    stats_html <- summary_html("Fitted <i>K</i><sub>d</sub>", "nM", kd_vec, status,
+                               use_lin = c("ok", "boundary"))
 
     warn <- character(0)
     if (cnt[["boundary"]] > 0L)
       warn <- c(warn, sprintf(paste0(
-        "%s%% of fits have <i>K</i><sub>d</sub> at the lower limit (0 nM): ",
-        "kept on the linear scale, excluded on log10"),
+        "%s%% of fits have <i>K</i><sub>d</sub> at the lower limit (0 nM): kept in the ",
+        "median, range and linear-scale test; excluded from the geometric mean and the log10 test"),
         fmt(100 * cnt[["boundary"]] / n_all, 3)))
     if (cnt[["nonconv"]] + cnt[["failed"]] > 0L)
       warn <- c(warn, sprintf(paste0(
@@ -714,7 +811,7 @@ server <- function(input, output, session) {
     }
 
     HTML(paste0(
-      "<b>", label, " Results:</b><br>",
+      "<b>", label, " results:</b><br>",
       outcome_html,
       stats_html,
       "Normality test (Kolmogorov&ndash;Smirnov, mean and SD estimated from the data; ",
@@ -727,15 +824,15 @@ server <- function(input, output, session) {
 
   output$res_f1 <- renderUI({
     if (is.null(sim$kd1_all) || is.null(sim$ks_results))
-      return(HTML("<b>Formula 1 (Exact) Results:</b><br>Simulation not started."))
+      return(HTML("<b>Formula 1 (exact) results:</b><br>Simulation not started."))
     ks <- sim$ks_results
-    make_results_html("Formula 1 (Exact)", sim$kd1_all, sim$st1, ks$f1_lin, ks$f1_log)
+    make_results_html("Formula 1 (exact)", sim$kd1_all, sim$st1, ks$f1_lin, ks$f1_log)
   })
   output$res_f2 <- renderUI({
     if (is.null(sim$kd2_all) || is.null(sim$ks_results))
-      return(HTML("<b>Formula 2 (Approx) Results:</b><br>Simulation not started."))
+      return(HTML("<b>Formula 2 (hyperbola) results:</b><br>Simulation not started."))
     ks <- sim$ks_results
-    make_results_html("Formula 2 (Approx)", sim$kd2_all, sim$st2, ks$f2_lin, ks$f2_log)
+    make_results_html("Formula 2 (hyperbola)", sim$kd2_all, sim$st2, ks$f2_lin, ks$f2_log)
   })
 
   # Distribution outputs (histogram or normal Q-Q plot, per input$dist_plot)
@@ -847,7 +944,7 @@ server <- function(input, output, session) {
           "Under such strong titration conditions the binding curve reflects ",
           "[P]<sub>total</sub> rather than <i>K</i><sub>d</sub>, and <i>K</i><sub>d</sub> ",
           "cannot be estimated. Please lower [P]<sub>total</sub> or raise ",
-          "<i>K</i><sub>d</sub>."), fmt(ratio_pk, 3), RATIO_MAX)),
+          "<i>K</i><sub>d</sub>."), fmt_r(ratio_pk), RATIO_MAX)),
         footer = modalButton("OK"),
         easyClose = TRUE
       ))
@@ -859,7 +956,7 @@ server <- function(input, output, session) {
         "[P]<sub>total</sub> / <i>K</i><sub>d</sub> = %s (&gt; %d): titration regime. ",
         "Fitted <i>K</i><sub>d</sub> values are imprecise and some fits may reach ",
         "<i>K</i><sub>d</sub> = 0; consider lowering [P]<sub>total</sub> below ",
-        "<i>K</i><sub>d</sub>."), fmt(ratio_pk, 3), RATIO_WARN)
+        "<i>K</i><sub>d</sub>."), fmt_r(ratio_pk), RATIO_WARN)
       showNotification(HTML(ratio_note), type = "warning", duration = 12)
     }
 

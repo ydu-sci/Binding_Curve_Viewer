@@ -10,6 +10,10 @@ and with a common approximation. The fourth application shows, without noise,
 how the incubation time of a saturation experiment affects the apparent
 *K*\ :sub:`d`. All four can be used on the
 `website <https://www.eplatton.net/binding-curve-viewer/>`_ or run locally.
+Each application opens with a collapsible *About this module* panel that
+describes what it simulates, its inputs, how to read the outputs, its
+assumptions and when not to use it; the assumptions are also given under
+*Applicability* in the section of each application below.
 
 Requirements and Run Modes
 --------------------------
@@ -72,10 +76,13 @@ Common Features of the Monte Carlo Applications
 - **Fit outcomes.** Every fit is classified as normal, at the lower bound
   (estimate of 0 or below), not converged, or error, and the number of fits in
   each class is reported. Fits that did not converge or failed are excluded
-  from all statistics; fits at the lower bound are kept on the linear scale and
-  excluded on the log10 scale.
-- **Summary statistics.** Mean, SD, median and 2.5–97.5% range of each
-  estimated parameter on the linear and log10 scales.
+  from all statistics; fits at the lower bound are kept in the median, the
+  range and the linear-scale normality test, and excluded from the geometric
+  mean and the log10-scale test.
+- **Summary statistics.** Each estimated parameter is summarised as the
+  geometric mean ×/÷ geometric SD, computed from the log10 estimates of the
+  fits off the lower bound, and as the median with the 2.5–97.5% range. Values
+  are shown with three significant digits and geometric SDs with two decimals.
 - **Distributions.** Histograms with a fitted normal density (default) or
   normal Q–Q plots with a pointwise 95% band derived from the beta distribution
   of order statistics.
@@ -86,9 +93,13 @@ Common Features of the Monte Carlo Applications
   with *B* = 200: bootstrap samples of the same size are drawn from a standard
   normal distribution and their *D* is computed in the same way. This null
   distribution depends only on the sample size, so it is generated once per size
-  and *p* = (1 + #{*D*\ :sup:`*` ≥ *D*})/(*B* + 1); the smallest reportable
-  value is *p* < 0.005. *D*, *n* and *p* are reported; samples with fewer than
-  five values are not tested.
+  and *p* = (1 + #{*D*\ :sup:`*` ≥ *D*})/(*B* + 1). The smallest possible
+  value, 1/201, is shown as *p* = 0.005 (minimum for *B* = 200). *D*, *n* and
+  *p* are reported; samples with fewer than five values are not tested. With
+  many simulated experiments even trivial departures from normality give small
+  *p* values, so *D* is best read as an effect size. For a larger *B* in local
+  runs (for example 1999), change the constant ``KS_B`` at the top of
+  ``app.R``.
 - **Error handling.** Errors in a fit, a test or the whole simulation are
   reported in the application instead of ending the session.
 
@@ -102,13 +113,13 @@ This application simulates saturation binding experiments. Noisy [PL] values are
 generated at a series of ligand concentrations, and each simulated experiment is
 fitted with two models:
 
-- **Formula 1 (Exact):** the quadratic binding equation, which accounts for
+- **Formula 1 (exact):** the quadratic binding equation, which accounts for
   ligand depletion and is valid at any [P]\ :sub:`total`-to-*K*\ :sub:`d` ratio.
   The smaller root is computed in a cancellation-free form,
   2[P]\ :sub:`total`\ [L]\ :sub:`total` / (*S* + √(*S*\ :sup:`2` −
   4[P]\ :sub:`total`\ [L]\ :sub:`total`)), with
   *S* = [P]\ :sub:`total` + [L]\ :sub:`total` + *K*\ :sub:`d`.
-- **Formula 2 (Approximate):** the hyperbolic model, which assumes
+- **Formula 2 (hyperbola):** the hyperbolic model, which assumes
   [L]\ :sub:`free` ≈ [L]\ :sub:`total` and is valid only when
   [P]\ :sub:`total` ≪ *K*\ :sub:`d`. Otherwise it estimates approximately the
   apparent *K*\ :sub:`d`, the total ligand concentration at which half of the
@@ -127,6 +138,12 @@ number of simulated experiments, number of ligand concentrations per experiment
 (5–10, default 9), replicates per concentration (3–10, default 5), [PL] noise SD
 as a fraction of [P]\ :sub:`total`, random seed, and the ligand concentration
 series.
+
+**Applicability:** one binding site (1:1), equilibrium, no cooperativity or
+nonspecific binding, fully active protein, exactly known concentrations, and
+additive, normally distributed readout noise with constant SD. Not for reads
+taken before equilibrium (use the Time Dependency of Dissociation Constant
+application) or for multi-site binding.
 
 
 Kinetics of Association and Dissociation
@@ -147,10 +164,10 @@ Each simulated experiment is fitted in three steps:
 
 - **Dissociation:** *k*\ :sub:`off` is estimated by fitting an exponential
   decay to the dissociation data of all ligand concentrations together.
-- **Second-order binding equation:** *k*\ :sub:`on` is estimated from the
+- **Exact second-order model:** *k*\ :sub:`on` is estimated from the
   association data with the exact second-order kinetic model, with
   *k*\ :sub:`off` fixed to the value from the dissociation fit.
-- **Pseudo-first-order binding equation:** *k*\ :sub:`on` is estimated from the
+- **Pseudo-first-order model:** *k*\ :sub:`on` is estimated from the
   same association data with the pseudo-first-order approximation,
   [PL](*t*) = [PL]\ :sub:`eq`\ (1 − exp(−(*k*\ :sub:`on`\ [L]\ :sub:`0` +
   *k*\ :sub:`off`)\ *t*)), again with *k*\ :sub:`off` fixed.
@@ -174,6 +191,15 @@ number of simulated experiments, number of ligand concentrations per experiment
 replicates per time point (1–5, default 1), [PL] noise SD as a fraction of
 [P]\ :sub:`0`, and random seed.
 
+**Applicability:** one-step 1:1 binding; association starts without complex,
+and dissociation starts from the equilibrium complex without rebinding;
+additive, normally distributed noise. The exact second-order model describes
+experiments in which both partners are depleted in solution (for example
+radioligand binding), and the pseudo-first-order model experiments in which the
+ligand concentration stays constant (for example the analyte flowing in surface
+plasmon resonance). Not for multi-step binding (for example induced fit) or for
+surface measurements limited by mass transport or surface heterogeneity.
+
 
 Competitive Binding — Inhibition Curve
 --------------------------------------
@@ -195,12 +221,12 @@ IC50 × 1000 (default), or defined as a serial dilution from a top concentration
 with a dilution factor of 2, 3, 3.16 (half-log) or 10. Each simulated experiment
 is analysed in three ways:
 
-- **Logistic model (4-parameter):** the apparent IC50 is obtained from a
+- **Four-parameter logistic:** the apparent IC50 is obtained from a
   four-parameter logistic fit.
 - **Conversion of the apparent IC50:** each fitted apparent IC50 is converted to
   *K*\ :sub:`i` with the Cheng–Prusoff equation (Biochem. Pharmacol. 1973, 22,
   3099–3108) and with Wang's group equation (Anal. Biochem. 2004, 332, 261–273).
-- **Mechanistic model (Wang equation):** *K*\ :sub:`i` is fitted directly to the
+- **Wang equation (direct fit):** *K*\ :sub:`i` is fitted directly to the
   [PL]-versus-[I]\ :sub:`total` data with the exact competitive binding
   equation, with [L]\ :sub:`0` and *K*\ :sub:`d` fixed.
 
@@ -212,6 +238,14 @@ ratio above 1000 stops the run.
 simulated experiments, number of inhibitor concentrations per experiment (5–10,
 default 9), replicates per concentration (3–10, default 5), [PL] noise SD as a
 fraction of [P]\ :sub:`0`, random seed, and the inhibitor concentration series.
+
+**Applicability:** one site, strictly competitive binding at equilibrium, no
+cooperativity, known tracer *K*\ :sub:`d`, and additive, normally distributed
+noise. The Cheng–Prusoff equation holds only when neither tracer nor inhibitor
+is depleted. Not for enzyme-activity assays, where the relation between IC50
+and *K*\ :sub:`i` depends on the inhibition mechanism, the substrate
+concentration and *K*\ :sub:`m`, or for allosteric, covalent or
+non-equilibrium inhibition.
 
 
 Time Dependency of Dissociation Constant
@@ -250,3 +284,7 @@ above 10 gives a titration-regime warning, and a ratio above 1000 stops the run.
 M\ :sup:`−1` s\ :sup:`−1`, default 6.1 × 10\ :sup:`5` M\ :sup:`−1` s\ :sup:`−1`),
 and the incubation times *t*\ :sub:`1` and *t*\ :sub:`2` (0.001–100,000 h,
 default 2 h and 20 h).
+
+**Applicability:** one-step 1:1 binding, association starting without complex,
+constant temperature, no noise. Not for multi-step binding or slow
+conformational changes, or for ligands lost by degradation or adsorption.

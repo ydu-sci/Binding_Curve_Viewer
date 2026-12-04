@@ -1,5 +1,5 @@
 #
-# Competitive Binding — Inhibition Curve + MC Simulation — v5
+# Competitive Binding — Inhibition Curve + MC Simulation — v6
 #
 # Pure R Shiny implementation of the competitive binding equilibrium IC50 curve
 # and Monte Carlo simulation.
@@ -49,6 +49,20 @@
 #      2.5-97.5% range; histograms or normal Q-Q plots, drawn square;
 #      significant-digit formatting; "Back to Home" link.
 #
+# Changes in v6 (relative to v5):
+#   1. Results report the geometric mean x/÷ geometric SD (from the log10
+#      estimates > 0 of fits that ended normally) instead of the arithmetic
+#      mean ± SD, followed by the median and 2.5-97.5% range of all converged fits.
+#   2. Computed values are shown with three significant digits in e notation
+#      (1.00e+02); ratios with three significant digits (1.50); geometric SDs
+#      with two decimals; the KS distance D with two significant digits.
+#   3. A p value at its minimum is shown as "p = 0.005 (minimum for B = 200)".
+#   4. Model names follow the article: four-parameter logistic, Wang equation
+#      (direct fit).
+#   5. Equilibrium [P]free: 10 Newton steps instead of 5 (the relative error
+#      reached 2e-11 for one input set within the limits with 5 steps).
+#   6. Collapsible "About this module" panel below the header.
+#
 
 library(shiny)
 library(bslib)
@@ -62,7 +76,7 @@ CONC_MIN <- 0.001;  CONC_MAX <- 50000   # nM, for [P]0, [L]0, Kd, Ki
 TOP_MIN  <- 0.001;  TOP_MAX  <- 1e9     # nM, top [I]0 of a serial dilution
 RATIO_WARN   <- 10      # [P]0/Ki above this: tight-binding warning
 RATIO_MAX    <- 1000    # [P]0/Ki above this: run is refused
-KS_B         <- 200L    # bootstrap replicates for the KS test
+KS_B         <- 200L    # bootstrap replicates for the KS test; a larger B (e.g. 1999L) can be set for local runs
 BOUNDARY_TOL <- 1e-6    # estimate <= BOUNDARY_TOL * true value counts as the lower bound 0
 DEFAULTS <- list(p0 = 100, l0 = 75, kd = 100, ki = 100)
 
@@ -76,7 +90,7 @@ DEFAULTS <- list(p0 = 100, l0 = 75, kd = 100, ki = 100)
 #' [P0/(1 + L0/Kd + I0/Ki), P0]. The trigonometric form alone loses precision
 #' when [I]0 or [L]0 >> [P]0 (subtraction of nearly equal numbers, acos near +-1).
 #' Vectorised over all arguments.
-free_protein_competitive <- function(p0, l0, i0, kd, ki, iters = 5L) {
+free_protein_competitive <- function(p0, l0, i0, kd, ki, iters = 10L) {
   kd <- pmax(kd, 1e-300); ki <- pmax(ki, 1e-300)
   a <- kd + ki + l0 + i0 - p0
   b <- ki * (l0 - p0) + kd * (i0 - p0) + kd * ki
@@ -247,18 +261,67 @@ ks_boot_test <- function(x, null_cache, B = KS_B) {
 
 # Section 2 — Formatting helpers ------------------------------------------
 
-#' Format a number to `digits` significant digits
+#' Format a percentage or count-like number to `digits` significant digits
 fmt <- function(x, digits = 4) {
   if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
   sci <- abs(x) >= 1e6 || (x != 0 && abs(x) < 1e-3)
   format(signif(x, digits), scientific = sci, trim = TRUE)
 }
 
-#' Format a bootstrap p-value as "<i>p</i> = x" or "<i>p</i> < 0.005" (B = 200)
+#' Format a computed value (concentration, constant, time) with three
+#' significant digits in e notation, e.g. 1.00e+02
+fmt_e <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  formatC(x, format = "e", digits = 2)
+}
+
+#' Format a ratio or another dimensionless number with `digits` significant
+#' digits in plain notation, keeping trailing zeros (1.50); e notation is used
+#' outside 0.001-1000
+fmt_r <- function(x, digits = 3) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  if (x == 0) return("0")
+  if (abs(x) >= 1000 || abs(x) < 1e-3) return(formatC(x, format = "e", digits = digits - 1L))
+  r <- signif(x, digits)
+  formatC(r, format = "f", digits = max(0L, digits - 1L - floor(log10(abs(r)))))
+}
+
+#' Format a geometric SD (a factor >= 1) with two decimals, e.g. 1.05
+fmt_gsd <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  sprintf("%.2f", x)
+}
+
+#' Format a bootstrap p-value as an HTML fragment "<i>p</i> = x". The smallest
+#' attainable value 1/(B+1) is shown as "<i>p</i> = 0.005 (minimum for B = 200)".
 fmt_p <- function(p, B = KS_B) {
   if (length(p) != 1L || is.na(p)) return("<i>p</i> = NA")
-  if (p <= 1 / (B + 1) + 1e-12) return(sprintf("<i>p</i> &lt; %.3f", 1 / (B + 1)))
+  p_min <- 1 / (B + 1)
+  if (p <= p_min + 1e-12)
+    return(sprintf("<i>p</i> = %s (minimum for <i>B</i> = %d)",
+                   formatC(signif(p_min, 1), format = "fg", digits = 1), B))
   paste0("<i>p</i> = ", formatC(p, format = "f", digits = 3))
+}
+
+#' Summary of one estimate for the results panels:
+#'   geometric mean x/÷ geometric SD, from the log10 estimates (> 0) of fits whose
+#'   status is in `use_log`;
+#'   median and 2.5-97.5% range of all usable estimates (status in `use_lin`).
+summary_html <- function(label_html, unit_html, vec, status, use_lin, use_log = "ok") {
+  ok_lin <- status %in% use_lin & is.finite(vec)
+  ok_log <- status %in% use_log & is.finite(vec) & vec > 0
+  v_lin  <- vec[ok_lin]
+  v_log  <- log10(vec[ok_log])
+  gm_txt <- if (length(v_log) >= 2L) {
+    sprintf("geometric mean &times;/&divide; geometric SD = %s &times;/&divide; %s (<i>n</i> = %d)",
+            fmt_e(10^mean(v_log)), fmt_gsd(10^sd(v_log)), length(v_log))
+  } else "geometric mean: too few estimates &gt; 0"
+  med_txt <- if (length(v_lin) >= 2L) {
+    q <- quantile(v_lin, c(0.025, 0.5, 0.975), names = FALSE)
+    sprintf("median = %s (2.5&ndash;97.5%%: %s&ndash;%s; <i>n</i> = %d)",
+            fmt_e(q[2]), fmt_e(q[1]), fmt_e(q[3]), length(v_lin))
+  } else "median: too few usable estimates"
+  paste0(label_html, " (", unit_html, "): ", gm_txt, "; ", med_txt, "<br>")
 }
 
 # Section 3 — Plot functions ----------------------------------------------
@@ -404,6 +467,9 @@ ui <- fluidPage(
     .dist-note { font-size:12.5px; color:#555; margin:2px 0 0 2px; }
     .param-note { font-size:11.5px; color:#666; font-weight:400; }
     .conc-table td, .conc-table th { padding:1px 8px !important; }
+    .about-panel { margin:0 0 14px 2px; font-size:13.5px; line-height:1.55; max-width:1150px; }
+    .about-panel summary { cursor:pointer; font-weight:650; color:#2b579a; }
+    .about-panel p { margin:6px 0 0 0; }
   "))),
 
   # Page header
@@ -412,26 +478,67 @@ ui <- fluidPage(
     tags$a(class = "home-link", href = "/binding-curve-viewer/", "[Back to Home]")
   ),
 
+  # About this module (collapsed by default)
+  tags$details(class = "about-panel",
+    tags$summary("About this module"),
+    HTML(paste0(
+      "<p><b>What it simulates.</b> Repeated competition experiments in which an inhibitor ",
+      "displaces a labelled ligand (tracer) from the protein. [PL] at equilibrium is calculated ",
+      "exactly with the Wang equation and random readout noise is added. Each data set is fitted ",
+      "with a four-parameter logistic, whose apparent IC<sub>50</sub> is converted to ",
+      "<i>K</i><sub>i</sub> with the Cheng&ndash;Prusoff equation and with Wang's group equation ",
+      "(Nikolovska-Coleska et al. 2004). It is also fitted directly with the Wang equation to give ",
+      "<i>K</i><sub>i</sub>.</p>",
+      "<p><b>Inputs.</b> The true [P]<sub>0</sub>, [L]<sub>0</sub>, tracer <i>K</i><sub>d</sub> and ",
+      "<i>K</i><sub>i</sub>; the number of inhibitor concentrations and replicates; the noise SD as ",
+      "a fraction of [P]<sub>0</sub>; the inhibitor series (log-spaced default or serial dilution); ",
+      "the number of simulated experiments and the random seed.</p>",
+      "<p><b>How to read the outputs.</b> The card gives the exact IC<sub>50</sub> (free ",
+      "inhibitor), the apparent IC<sub>50</sub> (total inhibitor) and the <i>K</i><sub>i</sub> that ",
+      "each conversion returns from the exact apparent IC<sub>50</sub>. Geometric means and ",
+      "geometric SDs show bias and spread. The Cheng&ndash;Prusoff <i>K</i><sub>i</sub> is biased ",
+      "when [P]<sub>0</sub> is comparable to <i>K</i><sub>d</sub> or <i>K</i><sub>i</sub>; Wang's ",
+      "group equation and the direct fit remain exact. <i>K</i><sub>i</sub> values &le; 0 from ",
+      "Wang's group equation arise when noise lowers the fitted apparent IC<sub>50</sub> below the ",
+      "value compatible with [P]<sub>0</sub>; they are counted and excluded from the geometric ",
+      "mean.</p>",
+      "<p><b>Assumptions and applicability.</b> One site, strictly competitive binding at ",
+      "equilibrium, no cooperativity, known tracer <i>K</i><sub>d</sub>, additive normal noise. The ",
+      "Cheng&ndash;Prusoff equation holds only when neither tracer nor inhibitor is depleted. ",
+      "[P]<sub>0</sub>/<i>K</i><sub>i</sub> above 10 triggers a tight-binding warning; above 1000 ",
+      "the run stops.</p>",
+      "<p><b>When not to use.</b> For enzyme-activity assays, where the relation between ",
+      "IC<sub>50</sub> and <i>K</i><sub>i</sub> depends on the inhibition mechanism, the substrate ",
+      "concentration and <i>K</i><sub>m</sub>; for allosteric, covalent or non-equilibrium ",
+      "inhibition; or to fit your own data.</p>",
+      "<p><b>Running locally.</b> The public server allows up to 1000 simulated experiments. ",
+      "Download the app from <a href='https://github.com/ydu-sci/Binding_Curve_Viewer' ",
+      "target='_blank'>github.com/ydu-sci/Binding_Curve_Viewer</a> and run it with ",
+      "<code>BINDING_APP_LOCAL=true</code> to allow up to 100,000. The normality test uses <i>B</i> ",
+      "= 200 bootstrap replicates; a larger <i>B</i> (for example 1999) can be set by changing the ",
+      "constant <code>KS_B</code> at the top of app.R.</p>"))
+  ),
+
   # Main row: config | inhibition curve + nav | binding parameters card.
   # Curve and card refresh only when Start Simulation or Clear Simulation is clicked.
   fluidRow(
     column(2,
       numericInput("p0_val",
         HTML("Initial Conc. of Fixed Component (<b>[P]<sub>0</sub></b>, nM)
-              <br><span class='param-note'>0.001 &ndash; 50 000 nM;
+              <br><span class='param-note'>1e-3 &ndash; 5e4 nM;
               [P]<sub>0</sub>/<i>K</i><sub>i</sub> &le; 1000</span>"),
         value = DEFAULTS$p0, min = CONC_MIN, max = CONC_MAX, step = 1),
       numericInput("l0_val",
         HTML("Ligand Conc. (<b>[L]<sub>0</sub></b>, nM)
-              <br><span class='param-note'>0.001 &ndash; 50 000 nM</span>"),
+              <br><span class='param-note'>1e-3 &ndash; 5e4 nM</span>"),
         value = DEFAULTS$l0, min = CONC_MIN, max = CONC_MAX, step = 1),
       numericInput("kd_val",
         HTML("Ligand's Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b>, nM)
-              <br><span class='param-note'>0.001 &ndash; 50 000 nM</span>"),
+              <br><span class='param-note'>1e-3 &ndash; 5e4 nM</span>"),
         value = DEFAULTS$kd, min = CONC_MIN, max = CONC_MAX, step = 1),
       numericInput("ki_val",
         HTML("Inhibitor's Equilibrium Dissociation Constant (<b><i>K</i><sub>i</sub></b>, nM)
-              <br><span class='param-note'>0.001 &ndash; 50 000 nM</span>"),
+              <br><span class='param-note'>1e-3 &ndash; 5e4 nM</span>"),
         value = DEFAULTS$ki, min = CONC_MIN, max = CONC_MAX, step = 1)
     ),
 
@@ -536,7 +643,7 @@ ui <- fluidPage(
   fluidRow(
     column(6,
       div(class = "hist-label", HTML(
-        "Logistic Model &mdash; Fitted Apparent IC50 Distributions")),
+        "Four-parameter logistic &mdash; Fitted Apparent IC50 Distributions")),
       fluidRow(
         column(6, plotOutput("hist_app_ic50",  height = "auto")),
         column(6, plotOutput("hist_lapp_ic50", height = "auto"))
@@ -544,7 +651,7 @@ ui <- fluidPage(
     ),
     column(6,
       div(class = "hist-label", HTML(
-        "Mechanistic Model (Wang Equation) &mdash; Fitted
+        "Wang equation (direct fit) &mdash; Fitted
          <span style='text-transform:none'>Ki</span> Distributions")),
       fluidRow(
         column(6, plotOutput("hist_ki",  height = "auto")),
@@ -629,19 +736,19 @@ server <- function(input, output, session) {
     cond_html <- paste0(
       "<p style='font-size:13px; line-height:1.6; margin:0 0 4px 0;'>",
       "Under the Condition of ",
-      "[P]<sub>0</sub> = <b>", fmt(cp$p0), "</b> nM, ",
-      "[L]<sub>0</sub> = <b>", fmt(cp$l0), "</b> nM, ",
-      "<i>K</i><sub>d</sub> = <b>", fmt(cp$kd), "</b> nM, ",
-      "and <i>K</i><sub>i</sub> = <b>", fmt(cp$ki), "</b> nM:<br>",
-      "IC50 Equals <b>", fmt(bp$IC50, 5), "</b> nM;<br>",
-      "Apparent IC50 Equals <b>", fmt(bp$app_IC50, 5), "</b> nM.",
+      "[P]<sub>0</sub> = <b>", fmt_e(cp$p0), "</b> nM, ",
+      "[L]<sub>0</sub> = <b>", fmt_e(cp$l0), "</b> nM, ",
+      "<i>K</i><sub>d</sub> = <b>", fmt_e(cp$kd), "</b> nM, ",
+      "and <i>K</i><sub>i</sub> = <b>", fmt_e(cp$ki), "</b> nM:<br>",
+      "IC50 Equals <b>", fmt_e(bp$IC50), "</b> nM;<br>",
+      "Apparent IC50 Equals <b>", fmt_e(bp$app_IC50), "</b> nM.",
       "</p>",
       "<hr style='margin:3px 0;'>",
       "<p style='font-size:13px; line-height:1.6; margin:0 0 4px 0;'>",
       "<b><i>K</i><sub>i</sub></b> from Apparent IC50 via Cheng&ndash;Prusoff Equation<sup>1</sup>:<br>",
-      fmt(sim$ki_cp, 5), " nM<br><br>",
+      fmt_e(sim$ki_cp), " nM<br><br>",
       "<b><i>K</i><sub>i</sub></b> from Apparent IC50 via Wang's Group Equation<sup>2</sup>:<br>",
-      fmt(sim$ki_ex, 5), " nM",
+      fmt_e(sim$ki_ex), " nM",
       "</p>",
       "<small style='color:#555;'>",
       "<sup>1</sup> Cheng &amp; Prusoff, <i>Biochem. Pharmacol.</i> 1973, 22(23), 3099.<br>",
@@ -656,7 +763,7 @@ server <- function(input, output, session) {
       informative <- inh >= 0.05 & inh <= 0.95
       rows <- paste0(
         "<tr", ifelse(informative, " style='font-weight:700;'", ""), ">",
-        "<td>", vapply(i0, fmt, character(1)), "</td>",
+        "<td>", vapply(i0, fmt_e, character(1)), "</td>",
         "<td>", sprintf("%.1f%%", 100 * inh), "</td></tr>", collapse = "")
       paste0(
         "<hr style='margin:3px 0;'>",
@@ -681,9 +788,9 @@ server <- function(input, output, session) {
     n   <- as.integer(input$n_conc)
     series_txt <- if (ok(top) && ok(f))
       sprintf(" Series: %s &rarr; %s nM (%d points, %s-fold steps).",
-              fmt(top / f^(n - 1L)), fmt(top), n, fmt(f, 3)) else ""
+              fmt_e(top / f^(n - 1L)), fmt_e(top), n, fmt_r(f)) else ""
     tags$p(style = "font-size:12.5px; color:#555; margin:0 0 4px 0;",
-      HTML(sprintf("For the current inputs, apparent IC50 = %s nM.%s", fmt(app), series_txt)))
+      HTML(sprintf("For the current inputs, apparent IC50 = %s nM.%s", fmt_e(app), series_txt)))
   })
 
   # Navigation
@@ -715,7 +822,7 @@ server <- function(input, output, session) {
     if (is.null(r) || is.na(r$D))
       return(paste0(label, ": not available",
                     if (!is.null(r$msg)) paste0(" (", r$msg, ")") else ""))
-    paste0(label, ": <i>D</i> = ", fmt(r$D, 3), ", ", fmt_p(r$p), " (<i>n</i> = ", r$n, ")")
+    paste0(label, ": <i>D</i> = ", fmt_r(r$D, 2), ", ", fmt_p(r$p), " (<i>n</i> = ", r$n, ")")
   }
 
   outcome_line <- function(status) {
@@ -728,23 +835,16 @@ server <- function(input, output, session) {
             n_all, cnt[["ok"]], cnt[["boundary"]], cnt[["nonconv"]], cnt[["failed"]])
   }
 
-  # Linear-scale summary: "ok" + "boundary" estimates
-  stats_line <- function(label_html, vec, status) {
-    v <- vec[status %in% c("ok", "boundary")]
-    v <- v[is.finite(v)]
-    if (length(v) < 2L) return(paste0(label_html, ": too few usable estimates<br>"))
-    q <- quantile(v, c(0.025, 0.5, 0.975), names = FALSE)
-    paste0(label_html, " (nM), <i>n</i> = ", length(v), ": ",
-           "mean &plusmn; SD = ", fmt(mean(v)), " &plusmn; ", fmt(sd(v)),
-           "; median = ", fmt(q[2]),
-           " (2.5&ndash;97.5%: ", fmt(q[1]), "&ndash;", fmt(q[3]), ")<br>")
-  }
+  # geometric mean x/÷ geometric SD from "ok" estimates > 0 (a Ki <= 0 from Wang's
+  # group equation is excluded); median and range from "ok" + "boundary" estimates
+  stats_line <- function(label_html, vec, status)
+    summary_html(label_html, "nM", vec, status, use_lin = c("ok", "boundary"))
 
   warn_line <- function(status, extra = character(0)) {
     w <- extra
     if (any(status == "boundary"))
-      w <- c(w, sprintf(paste0("%s%% of fits are at the lower limit (0 nM): kept on the ",
-                               "linear scale, excluded on log10"),
+      w <- c(w, sprintf(paste0("%s%% of fits are at the lower limit (0 nM): kept in the median, ",
+                               "range and linear-scale test; excluded from the geometric mean and the log10 test"),
                         fmt(100 * mean(status == "boundary"), 3)))
     if (any(status %in% c("nonconv", "failed")))
       w <- c(w, sprintf(paste0("%d fits that did not converge and %d fits that ended in ",
@@ -759,14 +859,15 @@ server <- function(input, output, session) {
 
   output$res_logistic <- renderUI({
     if (is.null(sim$app_ic50_vec) || is.null(sim$ks_results))
-      return(HTML("<b>Logistic Model<sup>3</sup> Results:</b><br>Simulation not started."))
+      return(HTML("<b>Four-parameter logistic<sup>3</sup> results:</b><br>Simulation not started."))
     st <- sim$st_app; ks <- sim$ks_results
     use <- st %in% c("ok", "boundary")
     n_neg_wg <- sum(use & is.finite(sim$ki_wg_vec) & sim$ki_wg_vec <= 0)
     extra <- if (n_neg_wg > 0)
-      sprintf("%d <i>K</i><sub>i</sub> values from Wang's group equation are &le; 0", n_neg_wg) else character(0)
+      sprintf(paste0("%d <i>K</i><sub>i</sub> values from Wang's group equation are &le; 0: kept in the ",
+                    "median and range; excluded from the geometric mean"), n_neg_wg) else character(0)
     HTML(paste0(
-      "<b>Logistic Model<sup>3</sup> Results:</b><br>",
+      "<b>Four-parameter logistic<sup>3</sup> results:</b><br>",
       outcome_line(st),
       stats_line("Fitted Apparent IC50", sim$app_ic50_vec, st),
       stats_line("<i>K</i><sub>i</sub> by Cheng&ndash;Prusoff Equation<sup>1</sup>", sim$ki_cp_vec, st),
@@ -779,10 +880,10 @@ server <- function(input, output, session) {
 
   output$res_mechanistic <- renderUI({
     if (is.null(sim$ki_vec) || is.null(sim$ks_results))
-      return(HTML("<b>Mechanistic Model<sup>4</sup> (Wang Equation) Results:</b><br>Simulation not started."))
+      return(HTML("<b>Wang equation (direct fit)<sup>4</sup> results:</b><br>Simulation not started."))
     st <- sim$st_ki; ks <- sim$ks_results
     HTML(paste0(
-      "<b>Mechanistic Model<sup>4</sup> (Wang Equation) Results:</b><br>",
+      "<b>Wang equation (direct fit)<sup>4</sup> results:</b><br>",
       outcome_line(st),
       stats_line("Fitted <i>K</i><sub>i</sub>", sim$ki_vec, st),
       ks_header,
@@ -815,8 +916,8 @@ server <- function(input, output, session) {
   }
   make_dist_output("hist_app_ic50",  "app_ic50_vec", "st_app", "Logistic: Apparent IC50", "Apparent IC50 (nM)", FALSE)
   make_dist_output("hist_lapp_ic50", "app_ic50_vec", "st_app", "Logistic: Apparent IC50", "Apparent IC50 (nM)", TRUE)
-  make_dist_output("hist_ki",        "ki_vec",       "st_ki",  "Mechanistic: Ki",         "Ki (nM)",            FALSE)
-  make_dist_output("hist_lki",       "ki_vec",       "st_ki",  "Mechanistic: Ki",         "Ki (nM)",            TRUE)
+  make_dist_output("hist_ki",        "ki_vec",       "st_ki",  "Direct fit: Ki",         "Ki (nM)",            FALSE)
+  make_dist_output("hist_lki",       "ki_vec",       "st_ki",  "Direct fit: Ki",         "Ki (nM)",            TRUE)
 
   # Input validation; returns NULL when all inputs are valid --------------------
   check_inputs <- function(need_seed = TRUE) {
@@ -827,7 +928,7 @@ server <- function(input, output, session) {
               kd_val = "<i>K</i><sub>d</sub>", ki_val = "<i>K</i><sub>i</sub>")
     for (id in names(labs))
       if (!in_rng(input[[id]], CONC_MIN, CONC_MAX))
-        msgs <- c(msgs, paste0(labs[[id]], " must be between 0.001 and 50 000 nM."))
+        msgs <- c(msgs, paste0(labs[[id]], " must be between 1e-3 and 5e4 nM."))
     if (need_seed) {
       s <- input$seed_val
       if (!is_num(s) || s < 1 || s > .Machine$integer.max || s != round(s))
@@ -891,7 +992,7 @@ server <- function(input, output, session) {
           "Under such tight-binding conditions the inhibition curve reflects ",
           "[P]<sub>0</sub> rather than <i>K</i><sub>i</sub>, and <i>K</i><sub>i</sub> ",
           "cannot be estimated. Please lower [P]<sub>0</sub> or raise <i>K</i><sub>i</sub>."),
-          fmt(ratio_pk, 3), RATIO_MAX)),
+          fmt_r(ratio_pk), RATIO_MAX)),
         footer = modalButton("OK"), easyClose = TRUE))
       return()
     }
@@ -901,7 +1002,7 @@ server <- function(input, output, session) {
         "[P]<sub>0</sub> / <i>K</i><sub>i</sub> = %s (&gt; %d): tight binding. ",
         "Fitted <i>K</i><sub>i</sub> values are imprecise and some fits may reach ",
         "<i>K</i><sub>i</sub> = 0; consider lowering [P]<sub>0</sub> below <i>K</i><sub>i</sub>."),
-        fmt(ratio_pk, 3), RATIO_WARN)
+        fmt_r(ratio_pk), RATIO_WARN)
       showNotification(HTML(ratio_note), type = "warning", duration = 12)
     }
 

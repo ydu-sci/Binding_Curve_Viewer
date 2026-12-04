@@ -36,6 +36,186 @@ from bokeh.models import BasicTicker, PrintfTickFormatter
 from bokeh.transform import linear_cmap
 
 
+# Number formatting shared by the Python side and the JS callbacks (fmtE, fmtR in
+# JS_FMT): computed concentrations, constants and times are shown with three
+# significant digits in e notation (1.00e+02); dimensionless ratios with three
+# significant digits in plain notation (1.50).
+def _fmt_e(x):
+    """Three significant digits in e notation, e.g. 1.00e+02."""
+    x = float(x)
+    if not np.isfinite(x):
+        return 'NA'
+    return '%.2e' % x
+
+
+def _fmt_r(x):
+    """Three significant digits in plain notation for ratios, e.g. 1.50."""
+    x = float(x)
+    if not np.isfinite(x):
+        return 'NA'
+    if x == 0:
+        return '0'
+    if abs(x) >= 1000 or abs(x) < 1e-3:
+        return _fmt_e(x)
+    r = float('%.3g' % x)
+    d = max(0, 2 - int(np.floor(np.log10(abs(r)))))
+    return '%.*f' % (d, r)
+
+
+JS_FMT = """
+    function fmtE(x) {
+        if (!isFinite(x)) { return 'NA'; }
+        return x.toExponential(2).replace(/e([+-])(\\d)$/, function (m, sg, dg) { return 'e' + sg + '0' + dg; });
+    }
+    function fmtR(x) {
+        if (!isFinite(x)) { return 'NA'; }
+        if (x === 0) { return '0'; }
+        const a = Math.abs(x);
+        if (a >= 1000 || a < 1e-3) { return fmtE(x); }
+        const r = Number(x.toPrecision(3));
+        const d = Math.max(0, 2 - Math.floor(Math.log10(Math.abs(r))));
+        return r.toFixed(d);
+    }
+"""
+
+
+def _about(body):
+    """Collapsed 'About this page' panel appended to a page header."""
+    return ('<details style="margin:8px 0 4px 0; font-size:14px; line-height:1.5; max-width:980px;">'
+            '<summary style="cursor:pointer; font-weight:600; color:#2b579a;">About this page</summary>'
+            '<div style="padding:6px 4px 2px 4px;">' + body + '</div></details>')
+
+
+KD = '<i>K</i><sub>d</sub>'
+KI = '<i>K</i><sub>i</sub>'
+KON = '<i>k</i><sub>on</sub>'
+KOFF = '<i>k</i><sub>off</sub>'
+IC50 = 'IC<sub>50</sub>'
+PT = '[P]<sub>total</sub>'
+P0 = '[P]<sub>0</sub>'
+L0 = '[L]<sub>0</sub>'
+I0 = '[I]<sub>0</sub>'
+LT = '[L]<sub>total</sub>'
+LF = '[L]<sub>free</sub>'
+PLEQ = '[PL]<sub>eq</sub>'
+PL0 = '[PL]<sub>0</sub>'
+PER_S = 's<sup>&minus;1</sup>'
+PER_MS = 'M<sup>&minus;1</sup> s<sup>&minus;1</sup>'
+
+ABOUT_KD = _about(
+    '<p><b>What it shows.</b> Theoretical equilibrium saturation curves for a ligand binding to one site on a '
+    'protein (or another fixed component). The complex concentration [PL] and the fraction of protein bound are '
+    'plotted against free and against total ligand. The curves are exact; no noise is added and no data are '
+    'fitted.</p>'
+    '<p><b>Inputs.</b> ' + KD + ' and ' + PT + ', in nM. The curves and values update as you change them.</p>'
+    '<p><b>How to read the outputs.</b> The apparent ' + KD + ' is the total ligand concentration at which half '
+    'of the protein is bound; it equals ' + KD + ' + ' + PT + '/2. When ' + PT + ' is much lower than ' + KD +
+    ', the free- and total-ligand curves overlap and the apparent ' + KD + ' is close to ' + KD + '. When ' + PT +
+    ' approaches or exceeds ' + KD + ', bound ligand depletes the free ligand, the curves separate, and a '
+    'hyperbola fitted against total ligand returns roughly the apparent ' + KD + ' rather than ' + KD + '. ' +
+    LF + ' and ' + LT + ' at 95% bound show how much ligand is needed to approach saturation.</p>'
+    '<p><b>Assumptions and applicability.</b> One binding site per protein (1:1), equilibrium, no cooperativity, '
+    'no nonspecific binding, fully active protein and exactly known concentrations.</p>'
+    '<p><b>When not to use.</b> For multi-site or cooperative binding, or to fit your own data. To see how '
+    'depletion and noise bias fitted ' + KD + ' values, use the Monte Carlo module Determination of ' + KD +
+    '.</p>')
+
+ABOUT_KIN = _about(
+    '<p><b>What it shows.</b> Time courses of complex formation after protein and ligand are mixed at time zero, '
+    'calculated with the exact second-order solution and with the pseudo-first-order approximation, and the '
+    'dissociation of the equilibrium complex. No noise is added and no data are fitted.</p>'
+    '<p><b>Inputs.</b> ' + P0 + ' and ' + L0 + ' (nM), ' + KOFF + ' (' + PER_S + ') and ' + KON + ' (' + PER_MS +
+    '). ' + KD + ' = ' + KOFF + '/' + KON + ' is shown.</p>'
+    '<p><b>How to read the outputs.</b> The two association curves agree only when the ligand is in large excess '
+    '(' + L0 + ' of about 10 &times; ' + P0 + ' or more). Otherwise the pseudo-first-order approximation '
+    'overestimates ' + PLEQ + ' and misjudges the time to equilibrium; <i>t</i><sub>pseudo-0.99</sub>/<i>t</i>'
+    '<sub>0.99</sub> compares the two times to 99% of equilibrium. The dissociation half-life (ln 2/' + KOFF +
+    ') and the time to 99% dissociation set the time scale of a dissociation experiment.</p>'
+    '<p><b>Assumptions and applicability.</b> One-step 1:1 binding; association starts without complex; '
+    'dissociation starts from the equilibrium complex and has no rebinding (for example after large dilution or '
+    'with excess unlabelled ligand); constant temperature.</p>'
+    '<p><b>When not to use.</b> For multi-step binding (for example induced fit), surface methods limited by mass '
+    'transport, or to fit your own data. To see how the approximation biases fitted ' + KON + ' values, use the '
+    'Monte Carlo module Kinetics of Association and Dissociation.</p>')
+
+ABOUT_ISO = _about(
+    '<p><b>What it shows.</b> 42 combinations of ' + KON + ' (10<sup>3</sup>&ndash;10<sup>8</sup> ' + PER_MS +
+    ') and ' + KOFF + ' (10<sup>&minus;6</sup>&ndash;1 ' + PER_S + '); points on the same dashed diagonal have '
+    'the same ' + KD + '. The right plot shows the fraction of protein bound against time for each combination '
+    '(exact second-order binding, ' + P0 + ' = 100 nM, ' + L0 + ' = 150 nM). The table lists ' + KD + ', ' +
+    KOFF + ', ' + KON + ', ' + PLEQ + ' and the times to 50% and 99% of equilibrium.</p>'
+    '<p><b>Inputs.</b> None to enter. Click a point to hide or show its curve and table row; click an empty area '
+    'to hide all.</p>'
+    '<p><b>How to read the outputs.</b> Compounds on the same diagonal reach the same ' + PLEQ + ', but the time '
+    'they need can differ by orders of magnitude. An incubation time that suffices for one compound may be far '
+    'too short for another of equal affinity.</p>'
+    '<p><b>Assumptions and applicability.</b> One-step 1:1 binding at the fixed concentrations above; '
+    'association starts without complex.</p>'
+    '<p><b>When not to use.</b> For other concentrations (use Kinetics of Association and Dissociation) or for '
+    'multi-step binding.</p>')
+
+ABOUT_COMP_ASSO = _about(
+    '<p><b>What it shows.</b> Protein is mixed at time zero with a ligand and an inhibitor that compete for the '
+    'same site. The left plot shows [PL] or [PI] when the ligand or inhibitor binds alone (exact second-order '
+    'solution); [PL] during competition, from a numerical simulation of the second-order rate equations; and '
+    '[PL] from the pseudo-first-order solution of Motulsky and Mahan. The right plot shows the equilibrium '
+    'inhibition curve, [PL] against total and against free inhibitor, with the ' + IC50 + ' (free inhibitor), '
+    'the apparent ' + IC50 + ' (total inhibitor) and the ' + KI + ' calculated back from the apparent ' + IC50 +
+    ' with the equation of Nikolovska-Coleska et al. (2004).</p>'
+    '<p><b>Inputs.</b> ' + P0 + ', ' + L0 + ' and ' + I0 + ' (nM, working concentrations at mixing) and the on- '
+    'and off-rate constants of ligand and inhibitor; ' + KD + ' and ' + KI + ' are ' + KOFF + '/' + KON + '.</p>'
+    '<p><b>How to read the outputs.</b> During competition, [PL] can rise above its final value before the '
+    'inhibitor displaces the ligand, so a reading taken too early misjudges inhibition. The listed times to 99% '
+    'of equilibrium show how long the mixture must be incubated, which can be longer than for either compound '
+    'alone. The numerical and pseudo-first-order curves agree only when ligand and inhibitor are in large excess '
+    'over protein. The apparent ' + IC50 + ' exceeds the ' + IC50 + ' when protein binds a substantial part of '
+    'the inhibitor.</p>'
+    '<p><b>Assumptions and applicability.</b> One site, strictly competitive, one-step binding, no cooperativity; '
+    'all components mixed at once. The numerical simulation uses fixed time steps. The pseudo-first-order '
+    'solution assumes that neither ligand nor inhibitor is depleted.</p>'
+    '<p><b>When not to use.</b> For enzyme-activity assays, for allosteric, covalent or irreversible inhibitors, '
+    'or to fit your own data. For the bias of ' + KI + ' values from noisy competition experiments, use the '
+    'Monte Carlo module Competitive Binding.</p>')
+
+ABOUT_COMP_DISSO = _about(
+    '<p><b>What it shows.</b> A protein&ndash;ligand mixture at equilibrium is mixed at time zero with an '
+    'inhibitor solution. The left plot shows [PL] after mixing, from a numerical simulation of the second-order '
+    'rate equations, as the ligand is displaced and the system reaches the new competitive equilibrium. The right '
+    'plot shows the equilibrium inhibition curve at the concentrations after mixing, with the ' + IC50 + ', the '
+    'apparent ' + IC50 + ' and the ' + KI + ' calculated back from the apparent ' + IC50 +
+    ' (Nikolovska-Coleska et al. 2004).</p>'
+    '<p><b>Inputs.</b> ' + P0 + ' and ' + L0 + ' in the protein&ndash;ligand mixture and ' + I0 + ' in the '
+    'inhibitor solution, all before mixing (nM); the volume ratio <i>V</i>(protein and ligand)/<i>V</i>'
+    '(inhibitor); the on- and off-rate constants of ligand and inhibitor.</p>'
+    '<p><b>How to read the outputs.</b> The text lists ' + PLEQ + ' and its time to 99% before mixing, [PL] and '
+    '[I] at mixing (after dilution), and the new ' + PLEQ + ' with the approximate time to reach 99% of it. Use '
+    'this time to decide how long to wait between adding the inhibitor and reading the signal.</p>'
+    '<p><b>Assumptions and applicability.</b> One site, strictly competitive, one-step binding, no cooperativity. '
+    'The protein&ndash;ligand mixture is at equilibrium before mixing, mixing is instantaneous and volumes add. '
+    'The numerical simulation uses fixed time steps.</p>'
+    '<p><b>When not to use.</b> For enzyme-activity assays, for allosteric, covalent or irreversible inhibitors, '
+    'or to fit your own data. For the bias of ' + KI + ' values from noisy competition experiments, use the '
+    'Monte Carlo module Competitive Binding.</p>')
+
+ABOUT_HTS = _about(
+    '<p><b>What it shows.</b> The expected signal of a competition-based primary screen (for example '
+    'fluorescence polarization): the ratio of the complex concentration with inhibitor (' + PLEQ + ') to that in '
+    'blank controls (' + PL0 + '). The map covers inhibitors with ' + KI + ' of 100&ndash;10,000 nM and assay '
+    'set-ups in which 10&ndash;90% of the labelled ligand is bound in the blank. The protein concentration that '
+    'gives each ' + PL0 + ' is calculated and shown on hover.</p>'
+    '<p><b>Inputs.</b> ' + KD + ' of the labelled ligand, total labelled ligand ' + LT + ' and inhibitor '
+    'concentration ' + I0 + ', all after mixing.</p>'
+    '<p><b>How to read the outputs.</b> A ratio near 0 (blue) means that the inhibitor displaces most of the '
+    'ligand; a ratio near 1 (red) means that it would be missed. Comparing across ' + PL0 + ' shows how the '
+    'protein concentration, and thus the fraction of ligand bound in the blank, changes the sensitivity of the '
+    'screen for weak inhibitors.</p>'
+    '<p><b>Assumptions and applicability.</b> Equilibrium; one site, strictly competitive binding; signal '
+    'proportional to [PL]; fully active protein; no nonspecific binding.</p>'
+    '<p><b>When not to use.</b> For enzyme-activity screens, for non-competitive, allosteric or covalent '
+    'inhibitors, or to analyse screening data.</p>')
+
+
+
 
 def dissociation_constant(pt_const=100.0, kd_const=100.0, plot_points=1000, shown_points_num=971):
     r"""The function ``dissociation_constant`` generates the saturation curves of protein-ligand
@@ -194,16 +374,16 @@ def dissociation_constant(pt_const=100.0, kd_const=100.0, plot_points=1000, show
     # Callbacks and widgets
     p1_header = Div(text='<h1 style="display:inline; margin-top: 0">Determination of Dissociation Constant '
                          +'(<i>K</i><sub>d</sub>)</h1>'
-                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>',
-                    height=40, width=800, height_policy='auto', margin=(5, 5, 5, 5), )
-    data_table = Div(text = 'Apparent <b><i>K</i><sub>d</sub></b> = '+ '{:.5f}'.format(app_kd) +' nM; <b><i>K</i><sub>d</sub></b> = '+ '{:.5f}'.format(kd_const) +' nM;<br>'
-             + 'Apparent <b><i>K</i><sub>d</sub></b> / <b><i>K</i><sub>d</sub></b> = '+ '{:.2f}'.format(app_kd / kd_const) +';<br>'
-             + '<b>[L]<sub>free</sub></b> = '+ '{:.5f}'.format(lf_95) +' nM when 95% Protein is bound;<br>'
-             + '<b>[L]<sub>total</sub></b> = '+ '{:.5f}'.format(lt_95) +' nM when 95% Protein is bound.',
+                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_KD,
+                    width=1000, height_policy='fit', margin=(5, 5, 5, 5), )
+    data_table = Div(text = 'Apparent <b><i>K</i><sub>d</sub></b> = '+ _fmt_e(app_kd) +' nM; <b><i>K</i><sub>d</sub></b> = '+ _fmt_e(kd_const) +' nM;<br>'
+             + 'Apparent <b><i>K</i><sub>d</sub></b> / <b><i>K</i><sub>d</sub></b> = '+ _fmt_r(app_kd / kd_const) +';<br>'
+             + '<b>[L]<sub>free</sub></b> = '+ _fmt_e(lf_95) +' nM when 95% Protein is bound;<br>'
+             + '<b>[L]<sub>total</sub></b> = '+ _fmt_e(lt_95) +' nM when 95% Protein is bound.',
         # This width is used to control the first column.
         width=300, margin=(15, 5, 5, 5))
     callback_kd = CustomJS(args=dict(source=source, shown_points_num=shown_points_num, data_table=data_table),
-                           code="""
+                           code=JS_FMT + """
         const data = source.data;
         const user_kd = cb_obj.value;
         const pt = data['pt'];
@@ -231,16 +411,16 @@ def dissociation_constant(pt_const=100.0, kd_const=100.0, plot_points=1000, show
         }
         source.change.emit();
         const ratio_app_kd = app_kd_html / kd_html;
-        data_table.text='Apparent <b><i>K</i><sub>d</sub></b> = '+app_kd_html.toFixed(5)
-                        +' nM; <b><i>K</i><sub>d</sub></b> = '+kd_html.toFixed(5)+' nM;<br>' 
+        data_table.text='Apparent <b><i>K</i><sub>d</sub></b> = '+fmtE(app_kd_html)
+                        +' nM; <b><i>K</i><sub>d</sub></b> = '+fmtE(kd_html)+' nM;<br>' 
                         +'Apparent <b><i>K</i><sub>d</sub></b> / <b><i>K</i><sub>d</sub></b> = '
-                        +ratio_app_kd.toFixed(2)+';<br>' + '<b>[L]<sub>free</sub></b> = '
-                        +lf_html.toFixed(5)+' nM when 95% Protein is bound;<br>' 
-                        +'<b>[L]<sub>total</sub></b> = '+lt_html.toFixed(5)+' nM when 95% Protein is bound.';
+                        +fmtR(ratio_app_kd)+';<br>' + '<b>[L]<sub>free</sub></b> = '
+                        +fmtE(lf_html)+' nM when 95% Protein is bound;<br>' 
+                        +'<b>[L]<sub>total</sub></b> = '+fmtE(lt_html)+' nM when 95% Protein is bound.';
     """)
     callback_pt = CustomJS(
         args=dict(source=source, shown_points_num=shown_points_num, num_array=num_array, data_table=data_table),
-        code="""
+        code=JS_FMT + """
         const data = source.data;
         const user_pt = cb_obj.value;
         const pt = data['pt'];
@@ -270,20 +450,20 @@ def dissociation_constant(pt_const=100.0, kd_const=100.0, plot_points=1000, show
         };
         source.change.emit();
         const ratio_app_kd = app_kd_html / kd_html;
-        data_table.text='Apparent <b><i>K</i><sub>d</sub></b> = '+app_kd_html.toFixed(5)
-                        +' nM; <b><i>K</i><sub>d</sub></b> = '+kd_html.toFixed(5)+' nM;<br>' 
+        data_table.text='Apparent <b><i>K</i><sub>d</sub></b> = '+fmtE(app_kd_html)
+                        +' nM; <b><i>K</i><sub>d</sub></b> = '+fmtE(kd_html)+' nM;<br>' 
                         +'Apparent <b><i>K</i><sub>d</sub></b> / <b><i>K</i><sub>d</sub></b> = '
-                        +ratio_app_kd.toFixed(2)+';<br>' +'<b>[L]<sub>free</sub></b> = '
-                        +lf_html.toFixed(5)+' nM when 95% Protein is bound;<br>' 
-                        +'<b>[L]<sub>total</sub></b> = '+lt_html.toFixed(5)+' nM when 95% Protein is bound.';
+                        +fmtR(ratio_app_kd)+';<br>' +'<b>[L]<sub>free</sub></b> = '
+                        +fmtE(lf_html)+' nM when 95% Protein is bound;<br>' 
+                        +'<b>[L]<sub>total</sub></b> = '+fmtE(lt_html)+' nM when 95% Protein is bound.';
     """)
 
     div_kd = Div(text="<p>Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b>, nM):" +
-                      "<br>0.001 ~ 50000 nM</p>", width=300, height=35, margin=(0, 0, 0, 5))
+                      "<br>1e-3 – 5e4 nM</p>", width=300, height=35, margin=(0, 0, 0, 5))
     spinner_kd = Spinner(low=0.001, high=50000, value=kd_const, step=1, title='', width=240, name='spinner_kd')
     spinner_kd.js_on_change('value', callback_kd)
     div_pt = Div(text="<p>Concentration of Total Fixed Component (e.g., Protein, <b>[P]<sub>total</sub></b>, nM):" +
-                      "<br>0.001 ~ 50000 nM</p>", width=300, height=48, margin=(5, 0, 0, 5))
+                      "<br>1e-3 – 5e4 nM</p>", width=300, height=48, margin=(5, 0, 0, 5))
     spinner_pt = Spinner(low=0.001, high=50000, value=pt_const, step=1, title='', width=240, name='spinner_pt')
     spinner_pt.js_on_change('value', callback_pt)
     config_col = column(div_kd, spinner_kd, div_pt, spinner_pt, data_table)
@@ -463,10 +643,10 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
     plot_kinetics_on.add_layout(l2)
     kin_vtools = HoverTool(tooltips=[
         ('Tims (s)', '@time_list{(0.00)}'),
-        ('[PL] in pseudo-1st-order process (nM)', '@pseudo_pl_asso_list{%0.1e}'),
-        ('[PL] in 2nd-order process (nM)', '@pl_asso_list{%0.1e}'),
-        ('[PL]/[PL]eq in 2nd-order process', '@pl_asso_frac_list_vs_pl_1{%0.1e}'),
-        ('[PL]/[P]0 in 2nd-order process', '@pl_asso_frac_list_vs_p0{%0.1e}')],
+        ('[PL] in pseudo-1st-order process (nM)', '@pseudo_pl_asso_list{%0.2e}'),
+        ('[PL] in 2nd-order process (nM)', '@pl_asso_list{%0.2e}'),
+        ('[PL]/[PL]eq in 2nd-order process', '@pl_asso_frac_list_vs_pl_1{%0.2e}'),
+        ('[PL]/[P]0 in 2nd-order process', '@pl_asso_frac_list_vs_p0{%0.2e}')],
         formatters={'@pseudo_pl_asso_list': 'printf', '@pl_asso_list': 'printf'},
         mode='vline')
     kin_vtools.renderers = [on_line]
@@ -480,7 +660,7 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
              + ' s;<br>' + 'Time to Reach 99% Equilibrium in 2nd-order Process '
              + '(<b><i>t</i><sub>0.99</sub></b>) = ' + '%.2e' % div_text_data['t99'][0]
              + ' s;<br>' + '<b><i>t</i><sub>pseudo-0.99</sub></b>/<b><i>t</i><sub>0.99</sub></b>'
-             + ' = %.2f' % div_text_data['pt99_ratio'][0] + ';<br>'
+             + ' = ' + _fmt_r(div_text_data['pt99_ratio'][0]) + ';<br>'
              + 'Half-life of Dissociation (ln(2)/koff) = %.2e' % div_text_data['disso_t50'][0]
              + ' s;<br>' + 'Time to Reach 99% Dissociation = {:.2e}'.format(div_text_data['disso_t99'][0]) + ' s.',
         width=300, margin=(0, 0, 5, 5))
@@ -505,7 +685,7 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
     # Widget and callback
     kin_div_kd = Div(
         text="<p>Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off</sub></b>"
-             + "/<b><i>k</i><sub>on</sub></b>):<br>" + "{:.5f}".format(kd)
+             + "/<b><i>k</i><sub>on</sub></b>):<br>" + _fmt_e(kd)
              + " nM</p>", width=300, margin=(5, 0, 5, 5))
     kin_cb = CustomJS(
         args=dict(kin_source=kin_source, hline_source=hline_source, anno_text_source=anno_text_source,
@@ -513,7 +693,7 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
                   num_array=num_array, disso_num_array=disso_num_array,
                   kin_div_kd=kin_div_kd, yr_off=plot_kinetics_disso.y_range, yr=plot_kinetics_on.y_range,
                   kin_data_div=kin_data_div, div_text_source=div_text_source),
-        code="""
+        code=JS_FMT + """
         const kin_source_data = kin_source.data;
         const hline_source_data = hline_source.data;
         const anno_text_source_data = anno_text_source.data;
@@ -547,7 +727,7 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
             const kd_html = koff[0] / kon[0];
             kin_div_kd.text="<p>Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b> = "
                             + "<b><i>k</i><sub>off</sub></b>" + "/<b><i>k</i><sub>on</sub></b>):<br>" 
-                            + kd_html.toFixed(5) + " nM</p>";
+                            + fmtE(kd_html) + " nM</p>";
         }
         if (cb_obj.name == 'kin_spinner_koff') {
             for (var i=0; i<shown_points_num; i++) {
@@ -556,7 +736,7 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
             const kd_html = koff[0] / kon[0];
             kin_div_kd.text="<p>Equilibrium Dissociation Constant (<b><i>K</i><sub>d</sub></b> = " 
                             + "<b><i>k</i><sub>off</sub></b>" + "/<b><i>k</i><sub>on</sub></b>):<br>" 
-                            + kd_html.toFixed(5) + " nM</p>";
+                            + fmtE(kd_html) + " nM</p>";
         }
         if (cb_obj.name == 'kin_spinner_p0') {
             for (var i=0; i<shown_points_num; i++) {
@@ -608,9 +788,9 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
         hline_pl_eq_pseudo[1] = pl_eq_pseudo;
         text_y[0] = pl_1;
         text_y_pseudo[0] = pl_eq_pseudo;
-        asso_text[0] = '[PL]eq in 2nd-order process: ' + pl_1.toExponential(2) + ' nM';
-        asso_text_pseudo[0] = '[PL]eq in pseudo-1st-order process: ' + pl_eq_pseudo.toExponential(2) + ' nM';
-        disso_text[0] = '[PL]0 = ' + pl_1.toExponential(2) + ' nM';
+        asso_text[0] = '[PL]eq in 2nd-order process: ' + fmtE(pl_1) + ' nM';
+        asso_text_pseudo[0] = '[PL]eq in pseudo-1st-order process: ' + fmtE(pl_eq_pseudo) + ' nM';
+        disso_text[0] = '[PL]0 = ' + fmtE(pl_1) + ' nM';
         // Text update
         div_text_source_data['t99'][0] = t99;
         div_text_source_data['pseudo_t99'][0] = pseudo_t99;
@@ -618,14 +798,14 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
         div_text_source_data['disso_t50'][0] = disso_t50;
         div_text_source_data['disso_t99'][0] = disso_t99;
         kin_data_div.text='Time to Reach 99% Equilibrium in Pseudo-1st-order Process ' 
-            + '(<b><i>t</i><sub>pseudo-0.99</sub></b>) = ' + div_text_source_data['pseudo_t99'][0].toExponential(2) 
+            + '(<b><i>t</i><sub>pseudo-0.99</sub></b>) = ' + fmtE(div_text_source_data['pseudo_t99'][0]) 
             + ' s;<br>' + 'Time to Reach 99% Equilibrium in 2nd-order Process ' + '(<b><i>t</i><sub>0.99</sub></b>) = ' 
-            + div_text_source_data['t99'][0].toExponential(2) + ' s;<br>' 
+            + fmtE(div_text_source_data['t99'][0]) + ' s;<br>' 
             + '<b><i>t</i><sub>pseudo-0.99</sub></b>/<b><i>t</i><sub>0.99</sub></b>' 
-            + ' = ' + div_text_source_data['pt99_ratio'][0].toFixed(2) + ';<br>' 
+            + ' = ' + fmtR(div_text_source_data['pt99_ratio'][0]) + ';<br>' 
             + 'Half-life of Dissociation (ln(2)/koff) = ' 
-            + div_text_source_data['disso_t50'][0].toExponential(2) + ' s;<br>' 
-            + 'Time to Reach 99% Dissociation = ' + div_text_source_data['disso_t99'][0].toExponential(2) + ' s.';
+            + fmtE(div_text_source_data['disso_t50'][0]) + ' s;<br>' 
+            + 'Time to Reach 99% Dissociation = ' + fmtE(div_text_source_data['disso_t99'][0]) + ' s.';
         kin_source.change.emit();
         hline_source.change.emit();
         anno_text_source.change.emit();
@@ -635,23 +815,23 @@ def kinetics_association_dissociation(p0=100, l0=150, koff=1e-2, kon=1e5, plot_p
     # In the webpage, the unit of kon is M-1 s-1; in backend, the unit of kon is nM-1 s-1.
     kin_header = Div(text='<h1 style="display:inline; margin-top: 0">Kinetics of Association and '
                           +'Dissociation</h1>'
-                          + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>',
-                     height=40, width=800, height_policy='auto', margin=(5, 5, 5, 5), )
+                          + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_KIN,
+                     width=1000, height_policy='fit', margin=(5, 5, 5, 5), )
     kin_div_p0 = Div(text="<p>Initial Concentration of Fixed Component (e.g., Protein, <b>[P]<sub>0</sub></b>, nM): "
-                         + "<br>0.001 ~ 50000 nM</p>", width=300, height=48, margin=(0, 0, 0, 5))
+                         + "<br>1e-3 – 5e4 nM</p>", width=300, height=48, margin=(0, 0, 0, 5))
     kin_spinner_p0 = Spinner(low=1e-3, high=5e4, value=p0, step=1, title='', name='kin_spinner_p0', width=240)
     kin_spinner_p0.js_on_change('value', kin_cb)
     kin_div_l0 = Div(text="<p>Initial Concentration of Ligand (<b>[L]<sub>0</sub></b>, nM):" +
-                          "<br>0.001 ~ 50000 nM</p>", width=300, height=30, margin=(5, 0, 0, 5))
-    kin_spinner_l0 = Spinner(low=1e-3, high=5e5, value=l0, step=1, title='', name='kin_spinner_l0', width=240)
+                          "<br>1e-3 – 5e4 nM</p>", width=300, height=30, margin=(5, 0, 0, 5))
+    kin_spinner_l0 = Spinner(low=1e-3, high=5e4, value=l0, step=1, title='', name='kin_spinner_l0', width=240)
     kin_spinner_l0.js_on_change('value', kin_cb)
     kin_div_koff = Div(text="<p>Off-rate Constant (<b><i>k</i><sub>off</sub></b>, s<sup>-1</sup>): "
-                           + "1e-6 ~ 1 s<sup>-1</sup></p>", width=300, height=15, margin=(5, 0, 0, 5))
+                           + "1e-6 – 1 s<sup>-1</sup></p>", width=300, height=15, margin=(5, 0, 0, 5))
     kin_spinner_koff = Spinner(low=1e-6, high=1, value=koff, step=1e-6, title='',
                               name='kin_spinner_koff', width=240)
     kin_spinner_koff.js_on_change('value', kin_cb)
     kin_div_kon = Div(text="<p>On-rate Constant (<b><i>k</i><sub>on</sub></b>, M<sup>-1</sup> s<sup>-1</sup>): "
-                           + "1e3 ~ 1e8 M<sup>-1</sup> s<sup>-1</sup></p>", width=300, height=15,
+                           + "1e3 – 1e8 M<sup>-1</sup> s<sup>-1</sup></p>", width=300, height=15,
                       margin=(5, 0, 0, 5))
     kin_spinner_kon = Spinner(low=1e3, high=1e8, value=kon * 1e9, step=1e3, title='',
                               name='kin_spinner_kon', width=240)
@@ -792,10 +972,10 @@ def iso_affinity_plot(p0=100, l0=150, plot_points=100, shown_points_num=100):
         p.visible = True
     fig_curves.add_tools(HoverTool(
         tooltips=[('Index', '@in_index'),
-                  ('koff (s-1)', '@koff{%0.1e}'),
-                  ('kon (M-1 s-1)', '@kon{%0.1e}'),
-                  ('Kd (M)', '@kd{%0.1e}'),
-                  ('Time to 99% equilibrium (s)', '@t99{%0.1e}'),
+                  ('koff (s-1)', '@koff{%0.2e}'),
+                  ('kon (M-1 s-1)', '@kon{%0.2e}'),
+                  ('Kd (M)', '@kd{%0.2e}'),
+                  ('Time to 99% equilibrium (s)', '@t99{%0.2e}'),
                   ('[P]/[P]0 at 99% equilibrium', '@f99{0.2e}')],
         formatters={'@koff': 'printf', '@kon': 'printf', '@kd': 'printf', '@t99': 'printf'},
     ))
@@ -834,8 +1014,7 @@ def iso_affinity_plot(p0=100, l0=150, plot_points=100, shown_points_num=100):
                           width=480, height=350, reorderable=False, sortable=False)
     # Divider and Kinetics description
     p3_header = Div(text='<h1 style="display:inline; margin-top: 0">Iso-affinity Graph</h1>'
-                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>',
-                    height=45)
+                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_ISO, width=1000, height_policy='fit')
     kin_div = Div(text='The time to 50% and 99% equilibrium and <b>[PL]<sub>eq</sub></b> '
                        + 'under specific initial conditions (<b>[P]<sub>0</sub></b> = 100 nM '
                        + 'and <b>[L]<sub>0</sub></b> = 150 nM) and different kinetic parameters '
@@ -870,9 +1049,9 @@ def iso_affinity_plot(p0=100, l0=150, plot_points=100, shown_points_num=100):
                                           'view': kin_table.view, 'layer': layer_renderer}, code=code_sele))
     hover = HoverTool(renderers=[points_res],
                       tooltips=[('Index', "$index"),
-                                ('koff (s-1)', '@y{%0.1e}'),
-                                ('kon (M-1 s-1)', '@x{%0.1e}'),
-                                ('Kd (M)', '@z{%0.1e}')],
+                                ('koff (s-1)', '@y{%0.2e}'),
+                                ('kon (M-1 s-1)', '@x{%0.2e}'),
+                                ('Kd (M)', '@z{%0.2e}')],
                       formatters={"@x": "printf", "@y": "printf", "@z": "printf"})
     fig_points.add_tools(tap_points)
     fig_points.add_tools(hover)
@@ -1216,31 +1395,24 @@ def competitive_binding_association(p0=100, l0=75, i0=75, pl_koff=1e-2, pl_kon=1
     ic50_fig.legend.location = 'bottom_left'
     info_div = Div(
         text=
-        '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + '{:.5f}'.format(
-            pl_kd) + ' nM;<br>' +
-        '<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + '{:.5f}'.format(
-            pi_kd) + ' nM;<br>' +
+        '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + _fmt_e(pl_kd) + ' nM;<br>' +
+        '<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + _fmt_e(pi_kd) + ' nM;<br>' +
         'Exact Time to Reach 99% Equilibrium (<b><i>t</i><sub>0.99</sub></b>), <b>[PL]<sub>eq</sub></b>, and <b>[PI]<sub>eq</sub></b> in the Second-order Association Process of Only Ligand or Inhibitor:<br>' +
         '<b><i>t</i><sub>0.99-ligand</sub></b> = ' + '%.2e' % t99_pl + ' s, <b><i>t</i><sub>0.99-inhibitor</sub></b> = ' + '%.2e' % t99_pi + ' s,<br>' +
-        '<b>[PL]<sub>eq</sub></b> = ' + '{:.5f}'.format(
-            pl_eq_second_order) + ' nM, <b>[PI]<sub>eq</sub></b> = ' + '{:.5f}'.format(
-            pi_eq_second_order) + ' nM;<br>' +
+        '<b>[PL]<sub>eq</sub></b> = ' + _fmt_e(pl_eq_second_order) + ' nM, <b>[PI]<sub>eq</sub></b> = ' + _fmt_e(pi_eq_second_order) + ' nM;<br>' +
         'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Second-order Association Process: ' + '%.2e' % t99_diff + ' s;<br>' +
         'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Pseudo-first-order Association Process: ' + '%.2e' % t99_pseudo + ' s;<br>' +
-        'Exact <b>[PL]<sub>eq</sub></b> in Competitive Second-order Binding Process: ' + '{:.5f}'.format(pl_comp_eq) + ' nM;<br>' +
-        'Exact <b>[PL]<sub>eq</sub></b> in Competitive Pseudo-first-order Binding Process: ' + '{:.5f}'.format(
-            pl_comp_eq_pseudo) + ' nM;<br>',
+        'Exact <b>[PL]<sub>eq</sub></b> in Competitive Second-order Binding Process: ' + _fmt_e(pl_comp_eq) + ' nM;<br>' +
+        'Exact <b>[PL]<sub>eq</sub></b> in Competitive Pseudo-first-order Binding Process: ' + _fmt_e(pl_comp_eq_pseudo) + ' nM;<br>',
         width=500, margin=(15, 25, 5, 5))
     error_div = Div(text='', width=500)
     ic50_div = Div(
         text=
-        'Under the Condition of <b>[P]<sub>0</sub></b> = ' + '{:.5f}'.format(
-            p0) + ' nM, <b>[L]<sub>0</sub></b> = ' + '{:.5f}'.format(l0) +
-        ' nM, <b><i>K</i><sub>d</sub></b> = ' + '{:.5f}'.format(pl_kd) +
-        ' nM, and <b><i>K</i><sub>i</sub></b> = ' + '{:.5f}'.format(
-            pi_kd) + ' nM, <b>IC<sub>50</sub></b> = ' + '{:.5f}'.format(ic50) +
-        ' nM, Apparent <b>IC<sub>50</sub></b> = ' + '{:.5f}'.format(apparent_ic50) +
-        ' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+'{:.5f} nM.'.format(calc_ki),
+        'Under the Condition of <b>[P]<sub>0</sub></b> = ' + _fmt_e(p0) + ' nM, <b>[L]<sub>0</sub></b> = ' + _fmt_e(l0) +
+        ' nM, <b><i>K</i><sub>d</sub></b> = ' + _fmt_e(pl_kd) +
+        ' nM, and <b><i>K</i><sub>i</sub></b> = ' + _fmt_e(pi_kd) + ' nM, <b>IC<sub>50</sub></b> = ' + _fmt_e(ic50) +
+        ' nM, Apparent <b>IC<sub>50</sub></b> = ' + _fmt_e(apparent_ic50) +
+        ' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+_fmt_e(calc_ki) + ' nM.',
         width=440, margin=(5, 5, 13, 35))
     ref_div = Div(
         text='<b>References</b><br>' + '[1] Anal. Biochem. 2004, 332 (2), 261-273.'
@@ -1251,7 +1423,7 @@ def competitive_binding_association(p0=100, l0=75, i0=75, pl_koff=1e-2, pl_kon=1
                                        ic50_source=ic50_source,
                                        info_source=info_source, info_div=info_div,
                                        error_div=error_div, ic50_div=ic50_div,
-                                       yr=plot_kinetics_comp_asso.y_range, ), code="""
+                                       yr=plot_kinetics_comp_asso.y_range, ), code=JS_FMT + """
     const second_order_pl_source_data = second_order_pl_source.data;
     const time_list_pl = second_order_pl_source_data['time_list_pl'];
     const asso_list_pl = second_order_pl_source_data['asso_list_pl'];
@@ -1610,30 +1782,30 @@ def competitive_binding_association(p0=100, l0=75, i0=75, pl_koff=1e-2, pl_kon=1
         plot_ic50_i_free_list[i] = plot_ic50_i_free_list_js[i];
         plot_ic50_pl_list[i] = plot_ic50_pl_list_js[i];
     }
-info_div.text = '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + pl_kd_js.toFixed(5) + ' nM;<br>'+
-'<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + pi_kd_js.toFixed(5) + ' nM;<br>'+
+info_div.text = '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + fmtE(pl_kd_js) + ' nM;<br>'+
+'<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + fmtE(pi_kd_js) + ' nM;<br>'+
 'Exact Time to Reach 99% Equilibrium (<b><i>t</i><sub>0.99</sub></b>), <b>[PL]<sub>eq</sub></b>, and <b>[PI]<sub>eq</sub></b> in the Second-order Association Process of Only Ligand or Inhibitor:<br>' +
-'<b><i>t</i><sub>0.99-ligand</sub></b> = ' + t99_pl_js.toExponential(2) +' s; <b><i>t</i><sub>0.99-inhibitor</sub></b> = ' + t99_pi_js.toExponential(2) +' s;<br>' +
-'<b>[PL]<sub>eq</sub></b> = ' + pl_eq_second_order_js.toFixed(5) + ' nM; <b>[PI]<sub>eq</sub></b> = ' + pi_eq_second_order_js.toFixed(5) + ' nM;<br>' +
-'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Second-order Association Process: ' + t99_diff_js.toExponential(2) +' s;<br>' +
-'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Pseudo-first-order Association Process: ' + t99_pseudo_js.toExponential(2) +' s;<br>' +
-'Exact <b>[PL]<sub>eq</sub></b> in Competitive Second-order Binding Process: ' + pl_comp_eq_js.toFixed(5) + ' nM;<br>' +
-'Exact <b>[PL]<sub>eq</sub></b> in Competitive Pseudo-first-order Binding Process: ' + pl_comp_eq_pseudo_js.toFixed(5) + ' nM;<br>';
+'<b><i>t</i><sub>0.99-ligand</sub></b> = ' + fmtE(t99_pl_js) +' s; <b><i>t</i><sub>0.99-inhibitor</sub></b> = ' + fmtE(t99_pi_js) +' s;<br>' +
+'<b>[PL]<sub>eq</sub></b> = ' + fmtE(pl_eq_second_order_js) + ' nM; <b>[PI]<sub>eq</sub></b> = ' + fmtE(pi_eq_second_order_js) + ' nM;<br>' +
+'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Second-order Association Process: ' + fmtE(t99_diff_js) +' s;<br>' +
+'Approximate <b><i>t</i><sub>0.99</sub></b> in Competitive Pseudo-first-order Association Process: ' + fmtE(t99_pseudo_js) +' s;<br>' +
+'Exact <b>[PL]<sub>eq</sub></b> in Competitive Second-order Binding Process: ' + fmtE(pl_comp_eq_js) + ' nM;<br>' +
+'Exact <b>[PL]<sub>eq</sub></b> in Competitive Pseudo-first-order Binding Process: ' + fmtE(pl_comp_eq_pseudo_js) + ' nM;<br>';
 
     if (Math.abs(pl_end_js - pl_comp_eq_js) > 0.001 * pl_comp_eq_js) {
         error_div.text = '<p style="background-color: red;">The difference between the simulated <b>[PL]<sub>eq</sub></b> and theoretical <b>[PL]<sub>eq</sub></b> is greater than 0.1% of the theoretical <b>[PL]<sub>eq</sub></b>!</p>';
         }
         
     if (ic50_js < 1e6) {
-ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p0[0].toFixed(5) + ' nM, <b>[L]<sub>0</sub></b> = ' + l0[0].toFixed(5) +
-' nM, <b><i>K</i><sub>d</sub></b> = ' + pl_kd_js.toFixed(5) +
-' nM, and <b><i>K</i><sub>i</sub></b> = ' + pi_kd_js.toFixed(5) + ' nM, <b>IC<sub>50</sub></b> = ' + ic50_js.toFixed(5) + 
-' nM, Apparent <b>IC<sub>50</sub></b> = ' + apparent_ic50_js.toFixed(5) + 
-' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+calc_ki_js.toFixed(5) +' nM.';
+ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + fmtE(p0[0]) + ' nM, <b>[L]<sub>0</sub></b> = ' + fmtE(l0[0]) +
+' nM, <b><i>K</i><sub>d</sub></b> = ' + fmtE(pl_kd_js) +
+' nM, and <b><i>K</i><sub>i</sub></b> = ' + fmtE(pi_kd_js) + ' nM, <b>IC<sub>50</sub></b> = ' + fmtE(ic50_js) + 
+' nM, Apparent <b>IC<sub>50</sub></b> = ' + fmtE(apparent_ic50_js) + 
+' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+fmtE(calc_ki_js) +' nM.';
     } else {
-ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p0[0].toFixed(5) + ' nM, <b>[L]<sub>0</sub></b> = ' + l0[0].toFixed(5) +
-' nM, <b><i>K</i><sub>d</sub></b> = ' + pl_kd_js.toFixed(5) +
-' nM, and <b><i>K</i><sub>i</sub></b> = ' + pi_kd_js.toFixed(5) + ' nM, <b>IC<sub>50</sub></b> is greater than 10 mM by ' +
+ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + fmtE(p0[0]) + ' nM, <b>[L]<sub>0</sub></b> = ' + fmtE(l0[0]) +
+' nM, <b><i>K</i><sub>d</sub></b> = ' + fmtE(pl_kd_js) +
+' nM, and <b><i>K</i><sub>i</sub></b> = ' + fmtE(pi_kd_js) + ' nM, <b>IC<sub>50</sub></b> is greater than 10 mM by ' +
 'Equation <b>IC<sub>50</sub></b>=<b><i>K</i><sub>i</sub></b>(1+<b>[L]<sub>0</sub></b>/<b><i>K</i><sub>d</sub></b>).';
     }
 
@@ -1645,15 +1817,15 @@ ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p0[0].toFix
     info_source.change.emit();
     """)
     p4_header = Div(text='<h1 style="display:inline; margin-top: 0">Competitive Binding Kinetics - Association</h1>'
-                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>', height=45)
+                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_COMP_ASSO, width=1000, height_policy='fit')
     pro_div = Div(text='<p>Initial Concentration of Fixed Component (e.g., Protein, <b>[P]<sub>0</sub></b>, nM)'
-                       + '<br>0.001 ~ 50000 nM</p>',
+                       + '<br>1e-3 – 5e4 nM</p>',
                   width=150, height=70, margin=(0, 5, 0, 5))
     lig_div = Div(text='<p>Ligand Conc. (<b>[L]<sub>0</sub></b>, nM)'
-                       + '<br>0.001 ~ 50000 nM</p>',
+                       + '<br>1e-3 – 5e4 nM</p>',
                   width=150, height=35, margin=(0, 5, 0, 5))
     inhib_div = Div(text='<p>Inhibitor Conc. (<b>[I]<sub>0</sub></b>, nM)'
-                         + '<br>0.001 ~ 50000 nM</p>',
+                         + '<br>1e-3 – 5e4 nM</p>',
                     width=150, height=35, margin=(0, 10, 0, 5))
     pro_spinner = Spinner(low=1e-3, high=5e4, value=p0, step=1, title='', name='pro_spinner', width=150)
     pro_spinner.js_on_change('value', comp_callback)
@@ -1662,23 +1834,23 @@ ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p0[0].toFix
     inhib_spinner = Spinner(low=1e-3, high=5e4, value=i0, step=1, title='', name='inhib_spinner', width=150)
     inhib_spinner.js_on_change('value', comp_callback)
     lig_koff_div = Div(text='<p>Ligand <b><i>k</i><sub>off-ligand</sub></b>'
-                            + '<br>1e-6 ~ 1 s<sup>-1</sup></p>',
+                            + '<br>1e-6 – 1 s<sup>-1</sup></p>',
                        width=150, height=35, margin=(5, 5, 0, 5))
     lig_koff_spinner = Spinner(low=1e-6, high=1, value=pl_koff, step=1e-6, title='', name='lig_koff_spinner', width=150)
     lig_koff_spinner.js_on_change('value', comp_callback)
     lig_kon_div = Div(text='<p>Ligand <b><i>k</i><sub>on-ligand</sub></b>'
-                           + '<br>1e3 ~ 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
+                           + '<br>1e3 – 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
                       width=150, height=35, margin=(5, 5, 0, 5))
     lig_kon_spinner = Spinner(low=1e3, high=1e8, value=pl_kon, step=1e3, title='', name='lig_kon_spinner', width=150)
     lig_kon_spinner.js_on_change('value', comp_callback)
     inhib_koff_div = Div(text='<p>Inhibitor <b><i>k</i><sub>off-inhibitor</sub></b>'
-                              + '<br>1e-6 ~ 1 s<sup>-1</sup></p>',
+                              + '<br>1e-6 – 1 s<sup>-1</sup></p>',
                          width=150, height=35, margin=(5, 5, 0, 5))
     inhib_koff_spinner = Spinner(low=1e-6, high=1, value=pi_koff, step=1e-6, title='', name='inhib_koff_spinner',
                                  width=150)
     inhib_koff_spinner.js_on_change('value', comp_callback)
     inhib_kon_div = Div(text='<p>Inhibitor <b><i>k</i><sub>on-inhibitor</sub></b>'
-                             + '<br>1e3 ~ 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
+                             + '<br>1e3 – 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
                         width=150, height=35, margin=(5, 5, 0, 5))
     inhib_kon_spinner = Spinner(low=1e3, high=1e8, value=pi_kon, step=1e3, title='', name='inhib_kon_spinner',
                                 width=150)
@@ -1988,22 +2160,21 @@ def competitive_binding_dissociation(p0=200, l0=150, i0=200, pl_koff=1e-2, pl_ko
     ic50_fig.legend.location = 'bottom_left'
     info_div = Div(
         text=
-        '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' +'{:.5f}'.format(pl_kd) + ' nM;<br>'+
-        '<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' +'{:.5f}'.format(pi_kd) + ' nM;<br>'+
-        'Mix in Volume Ratio of '+ '{:.2f}'.format(volume_ratio) + ' (<b>V<sub>protein and ligand</sub></b> / <b>V<sub>inhibitor</sub></b>);<br>' +
-        'Before the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + '{:.5f}'.format(pl_eq_second_order) + ' nM and ' + '%.2e' % t99_pl + ' s;<br>' +
-        'At the Time of Mix, <b>[PL]</b> and <b>[I]</b> are ' + '{:.5f}'.format(pl_mix) + ' nM and ' + '{:.5f}'.format(i_mix) + ' nM;<br>' +
-        'After the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + '{:.5f}'.format(pl_comp_eq) + ' nM and ' + '%.2e' % t99_diff_disso + ' s.<br>',
+        '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' +_fmt_e(pl_kd) + ' nM;<br>'+
+        '<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' +_fmt_e(pi_kd) + ' nM;<br>'+
+        'Mix in Volume Ratio of '+ _fmt_r(volume_ratio) + ' (<b>V<sub>protein and ligand</sub></b> / <b>V<sub>inhibitor</sub></b>);<br>' +
+        'Before the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + _fmt_e(pl_eq_second_order) + ' nM and ' + '%.2e' % t99_pl + ' s;<br>' +
+        'At the Time of Mix, <b>[PL]</b> and <b>[I]</b> are ' + _fmt_e(pl_mix) + ' nM and ' + _fmt_e(i_mix) + ' nM;<br>' +
+        'After the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + _fmt_e(pl_comp_eq) + ' nM and ' + '%.2e' % t99_diff_disso + ' s.<br>',
         width=500, margin=(15, 25, 5, 5))
     error_div = Div(text='', width=500)
     ic50_div = Div(
         text=
-        'Under the Condition of <b>[P]<sub>0</sub></b> = ' + '{:.5f}'.format(p_total_mix) + ' nM, <b>[L]<sub>0</sub></b> = ' + '{:.5f}'.format(l_total_mix) +
-        ' nM, <b><i>K</i><sub>d</sub></b> = ' + '{:.5f}'.format(pl_kd) +
-        ' nM, and <b><i>K</i><sub>i</sub></b> = ' + '{:.5f}'.format(
-            pi_kd) + ' nM, <b>IC<sub>50</sub></b> = ' + '{:.5f}'.format(ic50) +
-        ' nM, Apparent <b>IC<sub>50</sub></b> = ' + '{:.5f}'.format(apparent_ic50) +
-        ' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+'{:.5f} nM.'.format(calc_ki),
+        'Under the Condition of <b>[P]<sub>0</sub></b> = ' + _fmt_e(p_total_mix) + ' nM, <b>[L]<sub>0</sub></b> = ' + _fmt_e(l_total_mix) +
+        ' nM, <b><i>K</i><sub>d</sub></b> = ' + _fmt_e(pl_kd) +
+        ' nM, and <b><i>K</i><sub>i</sub></b> = ' + _fmt_e(pi_kd) + ' nM, <b>IC<sub>50</sub></b> = ' + _fmt_e(ic50) +
+        ' nM, Apparent <b>IC<sub>50</sub></b> = ' + _fmt_e(apparent_ic50) +
+        ' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+_fmt_e(calc_ki) + ' nM.',
         width=440, margin=(5, 5, 13, 35))
     ref_div = Div(
         text='<b>References</b><br>' + '[1] Anal. Biochem. 2004, 332 (2), 261-273.'
@@ -2012,7 +2183,7 @@ def competitive_binding_dissociation(p0=200, l0=150, i0=200, pl_koff=1e-2, pl_ko
                                        ic50_source=ic50_source, info_source=info_source,
                                        info_div=info_div,
                                        error_div=error_div, ic50_div=ic50_div,
-                                       yr=plot_kinetics_comp_disso.y_range,), code="""
+                                       yr=plot_kinetics_comp_disso.y_range,), code=JS_FMT + """
     const diff_pl_disso_source_data = diff_pl_disso_source.data;
     const samples_time_disso = diff_pl_disso_source_data['samples_time_disso'];
     const samples_pl_disso = diff_pl_disso_source_data['samples_pl_disso'];
@@ -2316,27 +2487,27 @@ def competitive_binding_dissociation(p0=200, l0=150, i0=200, pl_koff=1e-2, pl_ko
         plot_ic50_i_free_list[i] = plot_ic50_i_free_list_js[i];
         plot_ic50_pl_list[i] = plot_ic50_pl_list_js[i];
     }
-info_div.text = '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + pl_kd_js.toFixed(5) + ' nM;<br>'+
-'<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + pi_kd_js.toFixed(5) + ' nM;<br>'+
-'Mix in Volume Ratio of '+ volume_ratio[0].toFixed(2) + ' (<b>V<sub>protein and ligand</sub></b> / <b>V<sub>inhibitor</sub></b>);<br>' +
-'Before the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + pl_eq_second_order_js.toFixed(5) + ' nM and ' + t99_pl_js.toExponential(2) + ' s;<br>' +
-'At the Time of Mix, <b>[PL]</b> and <b>[I]</b> are ' + pl_mix_js.toFixed(5) + ' nM and ' + i_mix_js.toFixed(5) + ' nM;<br>' +
-'After the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + pl_comp_eq_js.toFixed(5) + ' nM and ' + t99_diff_js.toExponential(2) + ' s.<br>';
+info_div.text = '<b><i>K</i><sub>d</sub></b> for Protein and Ligand (<b><i>K</i><sub>d</sub></b> = <b><i>k</i><sub>off-ligand</sub></b>/<b><i>k</i><sub>on-ligand</sub></b>): ' + fmtE(pl_kd_js) + ' nM;<br>'+
+'<b><i>K</i><sub>d</sub></b> for Protein and Inhibitor (<b><i>K</i><sub>d</sub></b>, or <b><i>K</i><sub>i</sub></b> = <b><i>k</i><sub>off-inhibitor</sub></b>/<b><i>k</i><sub>on-inhibitor</sub></b>): ' + fmtE(pi_kd_js) + ' nM;<br>'+
+'Mix in Volume Ratio of '+ fmtR(volume_ratio[0]) + ' (<b>V<sub>protein and ligand</sub></b> / <b>V<sub>inhibitor</sub></b>);<br>' +
+'Before the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + fmtE(pl_eq_second_order_js) + ' nM and ' + fmtE(t99_pl_js) + ' s;<br>' +
+'At the Time of Mix, <b>[PL]</b> and <b>[I]</b> are ' + fmtE(pl_mix_js) + ' nM and ' + fmtE(i_mix_js) + ' nM;<br>' +
+'After the Mix, <b>[PL]<sub>eq</sub></b> and <b><i>t</i><sub>0.99</sub></b> are ' + fmtE(pl_comp_eq_js) + ' nM and ' + fmtE(t99_diff_js) + ' s.<br>';
 
     if (Math.abs(pl_end_js - pl_comp_eq_js) > 0.001 * pl_comp_eq_js) {
         error_div.text = '<p style="background-color: red;">The difference between the simulated <b>[PL]<sub>eq</sub></b> and theoretical <b>[PL]<sub>eq</sub></b> is greater than 0.1% of the theoretical <b>[PL]<sub>eq</sub></b>!</p>';
         }
         
     if (ic50_js < 1e6) {
-ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p_total_mix_js.toFixed(5) + ' nM, <b>[L]<sub>0</sub></b> = ' + l_total_mix_js.toFixed(5) +
-' nM, <b><i>K</i><sub>d</sub></b> = ' + pl_kd_js.toFixed(5) +
-' nM, and <b><i>K</i><sub>i</sub></b> = ' + pi_kd_js.toFixed(5) + ' nM, <b>IC<sub>50</sub></b> = ' + ic50_js.toFixed(5) + 
-' nM, Apparent <b>IC<sub>50</sub></b> = ' + apparent_ic50_js.toFixed(5) + 
-' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+calc_ki_js.toFixed(5) +' nM.';
+ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + fmtE(p_total_mix_js) + ' nM, <b>[L]<sub>0</sub></b> = ' + fmtE(l_total_mix_js) +
+' nM, <b><i>K</i><sub>d</sub></b> = ' + fmtE(pl_kd_js) +
+' nM, and <b><i>K</i><sub>i</sub></b> = ' + fmtE(pi_kd_js) + ' nM, <b>IC<sub>50</sub></b> = ' + fmtE(ic50_js) + 
+' nM, Apparent <b>IC<sub>50</sub></b> = ' + fmtE(apparent_ic50_js) + 
+' nM;<br>' +'<b><i>K</i><sub>i</sub></b> Calculated by Equations<sup>1</sup> Equals '+fmtE(calc_ki_js) +' nM.';
     } else {
-ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p_total_mix_js.toFixed(5) + ' nM, <b>[L]<sub>0</sub></b> = ' + l_total_mix_js.toFixed(5) +
-' nM, <b><i>K</i><sub>d</sub></b> = ' + pl_kd_js.toFixed(5) +
-' nM, and <b><i>K</i><sub>i</sub></b> = ' + pi_kd_js.toFixed(5) + ' nM, <b>IC<sub>50</sub></b> is greater than 10 mM by ' +
+ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + fmtE(p_total_mix_js) + ' nM, <b>[L]<sub>0</sub></b> = ' + fmtE(l_total_mix_js) +
+' nM, <b><i>K</i><sub>d</sub></b> = ' + fmtE(pl_kd_js) +
+' nM, and <b><i>K</i><sub>i</sub></b> = ' + fmtE(pi_kd_js) + ' nM, <b>IC<sub>50</sub></b> is greater than 10 mM by ' +
 'Equation <b>IC<sub>50</sub></b>=<b><i>K</i><sub>i</sub></b>(1+<b>[L]<sub>0</sub></b>/<b><i>K</i><sub>d</sub></b>).';
     }
 
@@ -2345,18 +2516,18 @@ ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p_total_mix
     info_source.change.emit();
     """)
     p5_header = Div(text='<h1 style="display:inline; margin-top: 0">Competitive Binding Kinetics - Dissociation</h1>'
-                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>', height=45)
+                    + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_COMP_DISSO, width=1000, height_policy='fit')
     pro_div = Div(text='<p>Initial Concentration of Fixed Component (e.g., Protein, <b>[P]<sub>0</sub></b>, nM)'
-                       + '<br>0.001 ~ 50000 nM</p>',
+                       + '<br>1e-3 – 5e4 nM</p>',
                   width=150, height=70, margin=(0, 5, 0, 5))
     volume_ratio_div = Div(text='<p>Volume Ratio of the Protein and Ligand to the Inhibitor'
-                       + '<br>1.00 ~ 1000.00</p>',
+                       + '<br>1.00 – 1000.00</p>',
                   width=150, height=45, margin=(40, 5, 0, 5))
     lig_div = Div(text='<p>Ligand Conc. (<b>[L]<sub>0</sub></b>, nM)'
-                       + '<br>0.001 ~ 50000 nM</p>',
+                       + '<br>1e-3 – 5e4 nM</p>',
                   width=150, height=35, margin=(0, 5, 0, 5))
     inhib_div = Div(text='<p>Inhibitor Conc. (<b>[I]<sub>0</sub></b>, nM)'
-                       + '<br>0.001 ~ 50000 nM</p>',
+                       + '<br>1e-3 – 5e4 nM</p>',
                   width=150, height=35, margin=(0, 10, 0, 5))
     pro_spinner = Spinner(low=1e-3, high=5e4, value=p0, step=1, title='', name='pro_spinner', width=150)
     pro_spinner.js_on_change('value', comp_callback)
@@ -2368,22 +2539,22 @@ ic50_div.text = 'Under the Condition of <b>[P]<sub>0</sub></b> = ' + p_total_mix
     inhib_spinner = Spinner(low=1e-3, high=5e4, value=i0, step=1, title='', name='inhib_spinner', width=150)
     inhib_spinner.js_on_change('value', comp_callback)
     lig_koff_div = Div(text='<p>Ligand <b><i>k</i><sub>off-ligand</sub></b>'
-                            + '<br>1e-6 ~ 1 s<sup>-1</sup></p>',
+                            + '<br>1e-6 – 1 s<sup>-1</sup></p>',
                        width=150, height=35, margin=(5, 5, 0, 5))
     lig_koff_spinner = Spinner(low=1e-6, high=1, value=pl_koff, step=1e-6, title='', name='lig_koff_spinner', width=150)
     lig_koff_spinner.js_on_change('value', comp_callback)
     lig_kon_div = Div(text='<p>Ligand <b><i>k</i><sub>on-ligand</sub></b>'
-                           + '<br>1e3 ~ 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
+                           + '<br>1e3 – 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
                       width=150, height=35, margin=(5, 5, 0, 5))
     lig_kon_spinner = Spinner(low=1e3, high=1e8, value=pl_kon, step=1e3, title='', name='lig_kon_spinner', width=150)
     lig_kon_spinner.js_on_change('value', comp_callback)
     inhib_koff_div = Div(text='<p>Inhibitor <b><i>k</i><sub>off-inhibitor</sub></b>'
-                       + '<br>1e-6 ~ 1 s<sup>-1</sup></p>',
+                       + '<br>1e-6 – 1 s<sup>-1</sup></p>',
                   width=150, height=35, margin=(5, 5, 0, 5))
     inhib_koff_spinner = Spinner(low=1e-6, high=1, value=pi_koff, step=1e-6, title='', name='inhib_koff_spinner', width=150)
     inhib_koff_spinner.js_on_change('value', comp_callback)
     inhib_kon_div = Div(text='<p>Inhibitor <b><i>k</i><sub>on-inhibitor</sub></b>'
-                       + '<br>1e3 ~ 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
+                       + '<br>1e3 – 1e8 M<sup>-1</sup> s<sup>-1</sup></p>',
                   width=150, height=35, margin=(5, 5, 0, 5))
     inhib_kon_spinner = Spinner(low=1e3, high=1e8, value=pi_kon, step=1e3, title='', name='inhib_kon_spinner', width=150)
     inhib_kon_spinner.js_on_change('value', comp_callback)
@@ -2561,22 +2732,22 @@ def hts_simulation(l0=10, kd=100, i0=10000.0):
 
     p6_header = Div(
         text='<h1 style="display:inline; margin-top: 0">[PL]<sub>eq</sub>/[PL]<sub>0</sub> in the Primary Screen</h1>'
-             + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>', height=40,
-        width=800, height_policy='auto', )
+             + '<span>&nbsp;<a href="/binding-curve-viewer/">[Back to Home]</a></span>' + ABOUT_HTS,
+        width=1000, height_policy='fit', )
     div_kd = Div(text="<p><b><i>K</i><sub>d</sub></b> of Protein and Ligand (nM):" +
-                      "<br>0.001 ~ 1000 nM</p>", width=300, height=40, margin=(0, 0, 0, 5))
+                      "<br>1e-3 – 1e3 nM</p>", width=300, height=40, margin=(0, 0, 0, 5))
     spinner_kd = Spinner(low=0.001, high=1000, value=kd, step=1, title='', width=240, name='spinner_kd',
                          margin=(0, 0, 0, 5))
     spinner_kd.js_on_change('value', hts_callback)
 
     div_lig = Div(text="<p>Concentration of Total Labeled Ligand (<b>[L]<sub>total</sub></b>, nM):" +
-                       "<br>1.0 ~ 100.0 nM</p>", width=300, height=40, margin=(10, 0, 0, 5))
+                       "<br>1 – 100 nM</p>", width=300, height=40, margin=(10, 0, 0, 5))
     spinner_lig = Spinner(low=1, high=100, value=l0, step=1, title='', width=240,
                           margin=(0, 0, 5, 5), name='spinner_lig')
     spinner_lig.js_on_change('value', hts_callback)
 
     div_inh = Div(text="<p>Initial Working Concentration of Inhibitor (<b>[I]<sub>0</sub></b>, &mu;M):" +
-                       "<br>0.1 ~ 50 &mu;M</p>", width=300, height=40, margin=(10, 0, 0, 5))
+                       "<br>0.1 – 50 &mu;M</p>", width=300, height=40, margin=(10, 0, 0, 5))
     spinner_inh = Spinner(low=0.1, high=50, value=i0_uM, step=0.1, title='', width=240,
                           margin=(0, 0, 5, 5), name='spinner_inh')
     spinner_inh.js_on_change('value', hts_callback)

@@ -1,5 +1,5 @@
 #
-# Kinetics of Association and Dissociation — v3
+# Kinetics of Association and Dissociation — v4
 #
 # Pure R Shiny rewrite of kinetics_association_dissociation() from
 # binding_curve_viewer.py. No Plotly / client-side JS interactivity is used;
@@ -66,6 +66,18 @@
 #      now below 1e-14 over the whole input range (checked against 60-digit
 #      reference values for 3000 random parameter sets).
 #
+# Changes in v4 (relative to v3):
+#   1. Results report the geometric mean x/÷ geometric SD (from the log10
+#      estimates of fits that ended normally) instead of the arithmetic mean ± SD,
+#      followed by the median and 2.5-97.5% range of all usable estimates.
+#   2. Computed values are shown with three significant digits in e notation
+#      (1.00e+02); ratios with three significant digits (1.50); geometric SDs
+#      with two decimals; the KS distance D with two significant digits.
+#   3. A p value at its minimum is shown as "p = 0.005 (minimum for B = 200)".
+#   4. Model names follow the article: dissociation experiment, exact
+#      second-order model, pseudo-first-order model.
+#   5. Collapsible "About this module" panel below the header.
+#
 
 library(shiny)
 library(bslib)
@@ -79,7 +91,7 @@ P0_MIN   <- 0.001;  P0_MAX   <- 50000   # nM
 KOFF_MIN <- 1e-6;   KOFF_MAX <- 1       # s^-1
 KON_MIN  <- 1e3;    KON_MAX  <- 1e8     # M^-1 s^-1
 PSEUDO_RATIO <- 10   # pseudo-first-order condition: [L]0 >= 10 * [P]0
-KS_B     <- 200L     # bootstrap replicates for the KS test
+KS_B     <- 200L     # bootstrap replicates for the KS test; a larger B (e.g. 1999L) can be set for local runs
 
 # Defaults used on page load (before any simulation)
 DEFAULTS <- list(p0 = 10, koff = 0.01, kon_M = 1e5, n_groups = 8L, time_pts = 10L)
@@ -292,23 +304,72 @@ get_group_colors <- function(n) {
 
 # Section 2 — Formatting helpers ------------------------------------------
 
-#' Format a number to `digits` significant digits
+#' Format a percentage or count-like number to `digits` significant digits
 fmt <- function(x, digits = 4) {
   if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
   sci <- abs(x) >= 1e6 || (x != 0 && abs(x) < 1e-3)
   format(signif(x, digits), scientific = sci, trim = TRUE)
 }
 
-#' Format a bootstrap p-value as "<i>p</i> = x" or "<i>p</i> < 0.005" (B = 200)
+#' Format a computed value (concentration, constant, time) with three
+#' significant digits in e notation, e.g. 1.00e+02
+fmt_e <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  formatC(x, format = "e", digits = 2)
+}
+
+#' Format a ratio or another dimensionless number with `digits` significant
+#' digits in plain notation, keeping trailing zeros (1.50); e notation is used
+#' outside 0.001-1000
+fmt_r <- function(x, digits = 3) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  if (x == 0) return("0")
+  if (abs(x) >= 1000 || abs(x) < 1e-3) return(formatC(x, format = "e", digits = digits - 1L))
+  r <- signif(x, digits)
+  formatC(r, format = "f", digits = max(0L, digits - 1L - floor(log10(abs(r)))))
+}
+
+#' Format a geometric SD (a factor >= 1) with two decimals, e.g. 1.05
+fmt_gsd <- function(x) {
+  if (length(x) != 1L || is.na(x) || !is.finite(x)) return("NA")
+  sprintf("%.2f", x)
+}
+
+#' Format a bootstrap p-value as an HTML fragment "<i>p</i> = x". The smallest
+#' attainable value 1/(B+1) is shown as "<i>p</i> = 0.005 (minimum for B = 200)".
 fmt_p <- function(p, B = KS_B) {
   if (length(p) != 1L || is.na(p)) return("<i>p</i> = NA")
-  if (p <= 1 / (B + 1) + 1e-12) return(sprintf("<i>p</i> &lt; %.3f", 1 / (B + 1)))
+  p_min <- 1 / (B + 1)
+  if (p <= p_min + 1e-12)
+    return(sprintf("<i>p</i> = %s (minimum for <i>B</i> = %d)",
+                   formatC(signif(p_min, 1), format = "fg", digits = 1), B))
   paste0("<i>p</i> = ", formatC(p, format = "f", digits = 3))
+}
+
+#' Summary of one estimate for the results panels:
+#'   geometric mean x/÷ geometric SD, from the log10 estimates (> 0) of fits whose
+#'   status is in `use_log`;
+#'   median and 2.5-97.5% range of all usable estimates (status in `use_lin`).
+summary_html <- function(label_html, unit_html, vec, status, use_lin, use_log = "ok") {
+  ok_lin <- status %in% use_lin & is.finite(vec)
+  ok_log <- status %in% use_log & is.finite(vec) & vec > 0
+  v_lin  <- vec[ok_lin]
+  v_log  <- log10(vec[ok_log])
+  gm_txt <- if (length(v_log) >= 2L) {
+    sprintf("geometric mean &times;/&divide; geometric SD = %s &times;/&divide; %s (<i>n</i> = %d)",
+            fmt_e(10^mean(v_log)), fmt_gsd(10^sd(v_log)), length(v_log))
+  } else "geometric mean: too few estimates &gt; 0"
+  med_txt <- if (length(v_lin) >= 2L) {
+    q <- quantile(v_lin, c(0.025, 0.5, 0.975), names = FALSE)
+    sprintf("median = %s (2.5&ndash;97.5%%: %s&ndash;%s; <i>n</i> = %d)",
+            fmt_e(q[2]), fmt_e(q[1]), fmt_e(q[3]), length(v_lin))
+  } else "median: too few usable estimates"
+  paste0(label_html, " (", unit_html, "): ", gm_txt, "; ", med_txt, "<br>")
 }
 
 # Section 3 — Plot functions ----------------------------------------------
 
-l0_labels <- function(d) vapply(d$l0, fmt, character(1), digits = 3)
+l0_labels <- function(d) vapply(d$l0, fmt_e, character(1))
 
 #' Association plot: true curves of every [L]0 (solid: exact 2nd-order;
 #' dashed: pseudo-1st-order), plus the current experiment's simulated points.
@@ -456,6 +517,9 @@ ui <- fluidPage(
                                        text-align:right; }
     .group-table th:first-child, .group-table td:first-child { text-align:left; }
     .group-table .unmet { color:#a04000; font-weight:700; }
+    .about-panel { margin:0 0 14px 2px; font-size:13.5px; line-height:1.55; max-width:1150px; }
+    .about-panel summary { cursor:pointer; font-weight:650; color:#2b579a; }
+    .about-panel p { margin:6px 0 0 0; }
   "))),
 
   # p2_header
@@ -464,12 +528,46 @@ ui <- fluidPage(
     tags$a(class = "home-link", href = "/binding-curve-viewer/", "[Back to Home]")
   ),
 
+  # About this module (collapsed by default)
+  tags$details(class = "about-panel",
+    tags$summary("About this module"),
+    HTML(paste0(
+      "<p><b>What it simulates.</b> Repeated association and dissociation experiments at several ",
+      "ligand concentrations, chosen to give 20&ndash;90% of [P]<sub>0</sub> bound at equilibrium. ",
+      "In each simulated experiment, <i>k</i><sub>off</sub> is fitted to the dissociation data. ",
+      "With <i>k</i><sub>off</sub> fixed, <i>k</i><sub>on</sub> is then fitted to the same ",
+      "association data with the exact second-order model and with the pseudo-first-order model, ",
+      "and <i>K</i><sub>d</sub> = <i>k</i><sub>off</sub>/<i>k</i><sub>on</sub>.</p>",
+      "<p><b>Inputs.</b> The true [P]<sub>0</sub>, <i>k</i><sub>off</sub> and ",
+      "<i>k</i><sub>on</sub>; the number of ligand concentrations, time points and replicates; the ",
+      "noise SD as a fraction of [P]<sub>0</sub>; the number of simulated experiments and the ",
+      "random seed. Time points are set from the true kinetics, in equal steps of [PL].</p>",
+      "<p><b>How to read the outputs.</b> The geometric mean compared with the true value shows ",
+      "bias, and the geometric SD shows spread. A difference between the two models is the bias of ",
+      "the pseudo-first-order approximation. The table flags concentrations with [L]<sub>0</sub> ",
+      "&lt; 10 &times; [P]<sub>0</sub>, where the pseudo-first-order condition is not met.</p>",
+      "<p><b>Assumptions and applicability.</b> One-step 1:1 binding; association starts without ",
+      "complex; dissociation starts from the equilibrium complex and has no rebinding; additive ",
+      "normal noise. The exact model describes experiments in which both partners are depleted in ",
+      "solution (for example radioligand binding). The pseudo-first-order model describes ",
+      "experiments in which the ligand concentration stays constant (for example the analyte ",
+      "flowing in surface plasmon resonance).</p>",
+      "<p><b>When not to use.</b> To fit your own data, for multi-step binding (for example induced ",
+      "fit), or for surface measurements limited by mass transport or surface heterogeneity.</p>",
+      "<p><b>Running locally.</b> The public server allows up to 1000 simulated experiments. ",
+      "Download the app from <a href='https://github.com/ydu-sci/Binding_Curve_Viewer' ",
+      "target='_blank'>github.com/ydu-sci/Binding_Curve_Viewer</a> and run it with ",
+      "<code>BINDING_APP_LOCAL=true</code> to allow up to 100,000. The normality test uses <i>B</i> ",
+      "= 200 bootstrap replicates; a larger <i>B</i> (for example 1999) can be set by changing the ",
+      "constant <code>KS_B</code> at the top of app.R.</p>"))
+  ),
+
   # Main row: kinetic parameters | association plot | dissociation plot
   fluidRow(
     column(2,
       numericInput("p0_val",
         HTML("Initial Conc. of Fixed Component (<b>[P]<sub>0</sub></b>, nM)
-              <br><small style='color:#666;font-weight:400'>0.001 &ndash; 50 000 nM</small>"),
+              <br><small style='color:#666;font-weight:400'>1e-3 &ndash; 5e4 nM</small>"),
         value = DEFAULTS$p0, min = P0_MIN, max = P0_MAX, step = 1),
       numericInput("koff_val",
         HTML("Off-rate Constant (<b><i>k</i><sub>off</sub></b>, s<sup>-1</sup>)
@@ -580,13 +678,13 @@ ui <- fluidPage(
       selected = "hist")
   ),
   div(class = "hist-label", HTML(
-    "Dissociation Exp. &mdash; <span style='text-transform:none'>fitted <i>k</i><sub>off</sub></span>")),
+    "Dissociation experiment &mdash; <span style='text-transform:none'>fitted <i>k</i><sub>off</sub></span>")),
   fluidRow(
     column(3, plotOutput("hist_koff",  height = "auto")),
     column(3, plotOutput("hist_lkoff", height = "auto"))
   ),
   div(class = "hist-label", HTML(
-    "Second Order Binding Equation &mdash; <span style='text-transform:none'>fitted
+    "Exact second-order model &mdash; <span style='text-transform:none'>fitted
      <i>k</i><sub>on</sub> and <i>K</i><sub>d</sub> = <i>k</i><sub>off</sub>/<i>k</i><sub>on</sub></span>")),
   fluidRow(
     column(3, plotOutput("hist_kon_sec",  height = "auto")),
@@ -595,7 +693,7 @@ ui <- fluidPage(
     column(3, plotOutput("hist_lkd_sec",  height = "auto"))
   ),
   div(class = "hist-label", HTML(
-    "Pseudo-First-Order Binding Equation &mdash; <span style='text-transform:none'>fitted
+    "Pseudo-first-order model &mdash; <span style='text-transform:none'>fitted
      <i>k</i><sub>on</sub> and <i>K</i><sub>d</sub> = <i>k</i><sub>off</sub>/<i>k</i><sub>on</sub></span>")),
   fluidRow(
     column(3, plotOutput("hist_kon_pseudo",  height = "auto")),
@@ -684,15 +782,15 @@ server <- function(input, output, session) {
       "<div style='overflow-x:auto;'>",
       "<table class='table table-sm group-table'>",
       row("<b>[L]<sub>0</sub> (nM)</b>",
-          cell(paste0("<b>", vapply(d$l0, fmt, character(1), digits = 4), "</b>"))),
+          cell(paste0("<b>", vapply(d$l0, fmt_e, character(1)), "</b>"))),
       row("[L]<sub>0</sub>/[P]<sub>0</sub>",
-          cell(vapply(d$l0 / d$p0, fmt, character(1), digits = 3), unmet)),
+          cell(vapply(d$l0 / d$p0, fmt_r, character(1)), unmet)),
       row("Fraction bound at equilibrium",
           cell(sprintf("%.1f%%", 100 * d$pl1 / d$p0))),
       row("<i>t</i><sub>0.99</sub>, 2nd-order (s)",
-          cell(vapply(d$t99, fmt, character(1), digits = 3))),
+          cell(vapply(d$t99, fmt_e, character(1)))),
       row("<i>t</i><sub>pseudo-0.99</sub> / <i>t</i><sub>0.99</sub>",
-          cell(sprintf("%.2f", d$pt99_ratio))),
+          cell(vapply(d$pt99_ratio, fmt_r, character(1)))),
       "</table></div>")
     note_html <- if (any(unmet)) {
       sprintf(paste0(
@@ -711,10 +809,10 @@ server <- function(input, output, session) {
       "<div class='row'>",
       "<div class='col-md-3' style='font-size:13px; line-height:1.6;'>",
         "<b><i>K</i><sub>d</sub></b> = <i>k</i><sub>off</sub>/<i>k</i><sub>on</sub> = ",
-        fmt(d$kd), " nM<br>",
-        "[P]<sub>0</sub> = ", fmt(d$p0), " nM<br>",
-        "Half-life of dissociation (ln 2/<i>k</i><sub>off</sub>) = ", fmt(d$disso_t50, 3), " s<br>",
-        "Time to 99% dissociation = ", fmt(d$disso_t99, 3), " s",
+        fmt_e(d$kd), " nM<br>",
+        "[P]<sub>0</sub> = ", fmt_e(d$p0), " nM<br>",
+        "Half-life of dissociation (ln 2/<i>k</i><sub>off</sub>) = ", fmt_e(d$disso_t50), " s<br>",
+        "Time to 99% dissociation = ", fmt_e(d$disso_t99), " s",
       "</div>",
       "<div class='col-md-9'>", table_html,
         "<div style='font-size:12.5px;'>", note_html, "<br>", design_html, "</div>",
@@ -751,7 +849,7 @@ server <- function(input, output, session) {
     if (is.null(r) || is.na(r$D))
       return(paste0(label, ": not available",
                     if (!is.null(r$msg)) paste0(" (", r$msg, ")") else ""))
-    paste0(label, ": <i>D</i> = ", fmt(r$D, 3), ", ", fmt_p(r$p),
+    paste0(label, ": <i>D</i> = ", fmt_r(r$D, 2), ", ", fmt_p(r$p),
            " (<i>n</i> = ", r$n, ")")
   }
 
@@ -769,16 +867,9 @@ server <- function(input, output, session) {
   }
 
   # Summary line for one parameter: linear scale uses "ok" + "nonpos"
-  stats_line <- function(label_html, unit_html, vec, status) {
-    v <- vec[status %in% c("ok", "nonpos")]
-    if (length(v) < 2L)
-      return(paste0(label_html, ": too few usable estimates<br>"))
-    q <- quantile(v, c(0.025, 0.5, 0.975), names = FALSE)
-    paste0(label_html, " (", unit_html, "), <i>n</i> = ", length(v), ": ",
-           "mean &plusmn; SD = ", fmt(mean(v)), " &plusmn; ", fmt(sd(v)),
-           "; median = ", fmt(q[2]),
-           " (2.5&ndash;97.5%: ", fmt(q[1]), "&ndash;", fmt(q[3]), ")<br>")
-  }
+  # geometric mean x/÷ geometric SD from "ok" estimates; median and range from "ok" + "nonpos"
+  stats_line <- function(label_html, unit_html, vec, status)
+    summary_html(label_html, unit_html, vec, status, use_lin = c("ok", "nonpos"))
 
   # Warning line about excluded / non-positive estimates
   warn_line <- function(status_list) {
@@ -786,7 +877,8 @@ server <- function(input, output, session) {
     exclude <- sum(vapply(status_list, function(s) sum(s %in% c("nonconv", "failed")), numeric(1)))
     w <- character(0)
     if (nonpos > 0)
-      w <- c(w, "estimates &le; 0 are kept on the linear scale and excluded on log10")
+      w <- c(w, paste0("estimates &le; 0 are kept in the median, range and linear-scale test; ",
+                      "excluded from the geometric mean and the log10 test"))
     if (exclude > 0)
       w <- c(w, "fits that did not converge or ended in an error are excluded from all statistics")
     if (length(w)) paste0("<span class='res-warn'>&#9888; ", paste(w, collapse = "; "), ".</span><br>") else ""
@@ -802,10 +894,10 @@ server <- function(input, output, session) {
 
   output$res_disso <- renderUI({
     if (is.null(sim$koff_vec) || is.null(sim$ks_results))
-      return(HTML("<b>Dissociation Exp. Results:</b><br>Simulation not started."))
+      return(HTML("<b>Dissociation experiment results:</b><br>Simulation not started."))
     ks <- sim$ks_results
     HTML(paste0(
-      "<b>Dissociation Exp. Results:</b><br>",
+      "<b>Dissociation experiment results:</b><br>",
       outcome_line("<i>k</i><sub>off</sub>", sim$st_koff),
       stats_line("Fitted <i>k</i><sub>off</sub>", "s<sup>-1</sup>", sim$koff_vec, sim$st_koff),
       ks_header,
@@ -817,7 +909,7 @@ server <- function(input, output, session) {
   make_assoc_panel <- function(title, kon, st_kon, kd, st_kd, ks_kon_lin, ks_kon_log,
                                ks_kd_lin, ks_kd_log, extra = "") {
     HTML(paste0(
-      "<b>", title, " Results:</b><br>",
+      "<b>", title, " results:</b><br>",
       outcome_line("<i>k</i><sub>on</sub>", st_kon, sim$n_skipped),
       stats_line(kon_lab, kon_unit, kon, st_kon),
       stats_line(kd_lab, "nM", kd, st_kd),
@@ -831,16 +923,16 @@ server <- function(input, output, session) {
 
   output$res_sec_order <- renderUI({
     if (is.null(sim$kon_sec_vec) || is.null(sim$ks_results))
-      return(HTML("<b>Second Order Binding Equation Results:</b><br>Simulation not started."))
+      return(HTML("<b>Exact second-order model results:</b><br>Simulation not started."))
     ks <- sim$ks_results
-    make_assoc_panel("Second Order Binding Equation",
+    make_assoc_panel("Exact second-order model",
                      sim$kon_sec_vec, sim$st_kon_sec, sim$kd_sec_vec, sim$st_kd_sec,
                      ks$kon_sec_lin, ks$kon_sec_log, ks$kd_sec_lin, ks$kd_sec_log)
   })
 
   output$res_pseudo <- renderUI({
     if (is.null(sim$kon_pseudo_vec) || is.null(sim$ks_results))
-      return(HTML("<b>Pseudo-First-Order Binding Equation Results:</b><br>Simulation not started."))
+      return(HTML("<b>Pseudo-first-order model results:</b><br>Simulation not started."))
     ks <- sim$ks_results
     d <- sim$design
     n_unmet <- sum(d$l0 / d$p0 < PSEUDO_RATIO)
@@ -849,7 +941,7 @@ server <- function(input, output, session) {
                      "for %d of %d concentrations: the pseudo-first-order assumption ",
                      "is not met and bias is expected.</span>"),
               PSEUDO_RATIO, n_unmet, length(d$l0)) else ""
-    make_assoc_panel("Pseudo-First-Order Binding Equation",
+    make_assoc_panel("Pseudo-first-order model",
                      sim$kon_pseudo_vec, sim$st_kon_pseudo, sim$kd_pseudo_vec, sim$st_kd_pseudo,
                      ks$kon_pseudo_lin, ks$kon_pseudo_log, ks$kd_pseudo_lin, ks$kd_pseudo_log,
                      extra)
